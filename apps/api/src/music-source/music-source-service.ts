@@ -467,6 +467,7 @@ export class MusicSourceService {
   public async cover(reference: string, size = 320, signal?: AbortSignal): Promise<SourceMedia> {
     const { source, remoteId } = await this.resolveReference(reference);
     if (remoteId.startsWith('hirmos-meta:')) throw new MusicSourceUnavailableError('Internal image references require the artist image reader');
+    await this.requireLibraryCover(source.id,remoteId,reference);
     const adapter = this.adapterFor(source);
     if (!this.imageCache) return adapter.getCoverArt(remoteId, size, signal);
     return this.imageCache.get({
@@ -490,11 +491,17 @@ export class MusicSourceService {
     if (source.id !== sourceId) {
       throw new MusicSourceUnavailableError('Music source is no longer active');
     }
+    await this.requireLibraryCover(sourceId,remoteId,encodeTrackReference(sourceId,remoteId));
     const adapter = this.adapterFor(source);
     await this.imageCache.warm({
       sourceId, remoteId, size,
       load: (fillSignal) => adapter.getCoverArt(remoteId, size, fillSignal),
     }, force);
+  }
+
+  private async requireLibraryCover(sourceId:string,remoteId:string,reference:string):Promise<void>{
+    if(this.publishedArtists&&!await this.catalog?.isLibraryCover(sourceId,remoteId))
+      throw new MusicLookupError({reference,code:'not_found'});
   }
 
   public async warmArtistMetadata(sourceId: string, remoteId: string): Promise<void> {

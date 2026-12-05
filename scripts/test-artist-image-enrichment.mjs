@@ -29,7 +29,8 @@ assert.ok(['127.0.0.1','localhost'].includes(url.hostname)&&url.pathname==='/hir
 const admin=new pg.Client({connectionString:url.href});await admin.connect();
 const schema=`hirmos_images_${randomUUID().replaceAll('-','')}`;await admin.query(`CREATE SCHEMA ${schema}`);
 url.searchParams.set('options',`-c search_path=${schema},public -c statement_timeout=15000 -c lock_timeout=5000`);
-const db=createDatabase(url.href),repo=new EnrichmentRepository(db),images=new ArtistImageRepository(db,store),cache=new CacheRepository(db);
+// Explicit historical-adoption exercise; the runtime defaults to isolated reads.
+const db=createDatabase(url.href),repo=new EnrichmentRepository(db),images=new ArtistImageRepository(db,store,true),cache=new CacheRepository(db);
 const key=enrichmentContextKey(['en'],'US'),policy='policy-v1';
 const prepared=d=>prepareArtist(db,d.sourceId,d.preferredId,policy);
 const snapshot=async tables=>Object.fromEntries(await Promise.all(tables.map(async t=>[t,

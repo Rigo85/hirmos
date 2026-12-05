@@ -37,7 +37,7 @@ const remoteId=(reference:string)=>`hirmos-meta:artist-image:${reference}`;
  */
 export class ArtistImageRepository {
   private readonly cache:ImageCacheService;
-  public constructor(private readonly db:Database,private readonly store:ObjectStore){
+  public constructor(private readonly db:Database,private readonly store:ObjectStore,private readonly allowLegacy=false){
     this.cache=new ImageCacheService(new CacheRepository(db),store);
   }
 
@@ -72,6 +72,7 @@ export class ArtistImageRepository {
   }
 
   public async adoptLegacy(p:PreparedArtist):Promise<boolean>{
+    if(!this.allowLegacy)return false;
     const snap=await this.snapshot(p);if(snap.selection||!snap.legacy)return false;
     return catalogTransaction(this.db,p.sourceId,p.epoch,async tx=>{
       const target=await currentTarget(tx,p),current=await selected(tx,p);
@@ -199,7 +200,9 @@ export class ArtistImageRepository {
       const target=await currentTarget(tx,p),selection=await selected(tx,p);
       const id=selection?.identity_hash===target.identity_hash?selection.selected.remoteId:remoteId(target.image_reference);
       const cache=await new CacheRepository(transactionDatabase(tx)).get('image',imageKey(p.sourceId,id,SIZE));
-      const legacy=selection?[]:(await tx.query<{cache_key:string}>(`SELECT e.cache_key FROM catalog_artists a JOIN cache_entries e
+      // A catalog sync or an old client can repopulate source-cover entries.
+      // Their presence is not independent artist-image provenance.
+      const legacy=selection||!this.allowLegacy?[]:(await tx.query<{cache_key:string}>(`SELECT e.cache_key FROM catalog_artists a JOIN cache_entries e
         ON e.source_id=a.source_id AND e.remote_entity_id=a.cover_art_id AND e.namespace='image'
         WHERE a.source_id=$1 AND a.remote_artist_id=$2 AND e.variant IN ('128','320','640')
         ORDER BY e.variant::integer DESC`,[p.sourceId,p.artistId])).rows;

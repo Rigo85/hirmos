@@ -46,8 +46,7 @@ export class PublishedArtistReader implements PublishedArtistAccess {
         (s.identity_hash=t.identity_hash AND c.remote_entity_id=s.selected->>'remoteId'
           AND c.content_hash=s.selected->'value'->>'contentHash')
         OR EXISTS(SELECT 1 FROM hirmos_preserved_artist_metadata pm WHERE pm.source_id=$1 AND pm.preferred_id=r.artist_id AND pm.capability='image' AND pm.selected->>'remoteId'=c.remote_entity_id AND pm.selected->'value'->>'contentHash'=c.content_hash)
-        OR (s.remote_artist_id IS NULL AND a.cover_art_id IS NOT NULL AND c.remote_entity_id=a.cover_art_id
-          AND c.variant IN ('128','320','640'))))`,[sourceId,[...new Set(requestedIds)],[...KNOWN_IMAGE_PLACEHOLDERS]]);
+        ))`,[sourceId,[...new Set(requestedIds)],[...KNOWN_IMAGE_PLACEHOLDERS]]);
     return new Set(rows.rows.map(r=>r.requested_id));
   }
 

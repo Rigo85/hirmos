@@ -12,6 +12,15 @@ export interface CatalogSearchResult {
 export class CatalogRepository {
   public constructor(private readonly db: Database) {}
 
+  /** Independent metadata permits source covers only for library audio/albums.
+   * Unknown references fail closed, including old artist URLs held by clients. */
+  public async isLibraryCover(sourceId:string,coverArtId:string):Promise<boolean>{
+    return (await this.db.query<{allowed:boolean}>(`SELECT
+      EXISTS(SELECT 1 FROM catalog_albums WHERE source_id=$1 AND cover_art_id=$2 AND missing_since IS NULL)
+      OR EXISTS(SELECT 1 FROM catalog_tracks WHERE source_id=$1 AND cover_art_id=$2 AND missing_since IS NULL) AS allowed`,
+    [sourceId,coverArtId])).rows[0]?.allowed??false;
+  }
+
   public async artistIdentity(sourceId: string, remoteArtistId: string): Promise<{
     preferredId: string; memberIds: string[];
   }> {
