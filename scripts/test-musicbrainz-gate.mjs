@@ -30,6 +30,10 @@ if(process.argv.includes('--child')){
  const reset=()=>db.query("UPDATE metadata_http_gate SET owner=NULL,lease_until=NULL,next_at='-infinity'");
  try{
   await db.query(readFileSync(new URL('../database/migrations/0039_metadata_http_gate.sql',import.meta.url),'utf8'));
+  assert.equal((await db.query("SELECT next_at='-infinity'::timestamptz cold FROM metadata_http_gate")).rows[0].cold,true);
+  let firstDispatch=0;await gate.fetch(async()=>{firstDispatch++;return Response.json({});},endpoint);
+  assert.equal(firstDispatch,1);await reset();
+  pass('fresh migration dispatches from the -infinity sentinel on PostgreSQL 16 and later');
   function child(retry){return new Promise((resolve,reject)=>{
    const p=fork(fileURLToPath(import.meta.url),['--child'],{env:{PATH:process.env.PATH,HIRMOS_TEST_DATABASE_URL:url.href,TEST_RETRY:retry?'1':'0'},stdio:['ignore','ignore','pipe','ipc']});
    let error='';p.stderr.on('data',b=>{error+=b;});p.on('message',m=>{if(m.kind==='start')starts.push(m.at);});

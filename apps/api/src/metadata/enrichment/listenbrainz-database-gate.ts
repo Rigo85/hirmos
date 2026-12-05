@@ -33,14 +33,16 @@ export class ListenBrainzDatabaseGate {
         signal?.throwIfAborted();const began=performance.now();
         const row=await this.db.transaction(async tx=>{
           await tx.query("SET LOCAL lock_timeout='1s'");await tx.query("SET LOCAL statement_timeout='2s'");
+          // PostgreSQL 16 cannot subtract an infinite timestamp. Clamp the
+          // initial -infinity sentinel before arithmetic, without changing pacing.
           const result=(await tx.query<{claimed:boolean;wait_ms:number;cooldown_ms:number}>(`WITH claimed AS (
             UPDATE metadata_http_gate SET owner=$1,lease_until=clock_timestamp()+$2*interval '1 millisecond'
             WHERE provider='listenbrainz' AND next_at<=clock_timestamp()
               AND (owner IS NULL OR lease_until+$3*interval '1 millisecond'<=clock_timestamp()) RETURNING 1
           ) SELECT EXISTS(SELECT 1 FROM claimed) claimed,
             GREATEST(0,EXTRACT(EPOCH FROM (GREATEST(next_at,
-              COALESCE(lease_until+$3*interval '1 millisecond','-infinity'))-clock_timestamp()))*1000)::float8 wait_ms,
-            GREATEST(0,EXTRACT(EPOCH FROM (next_at-clock_timestamp()))*1000)::float8 cooldown_ms
+              COALESCE(lease_until+$3*interval '1 millisecond','-infinity'),clock_timestamp())-clock_timestamp()))*1000)::float8 wait_ms,
+            GREATEST(0,EXTRACT(EPOCH FROM (GREATEST(next_at,clock_timestamp())-clock_timestamp()))*1000)::float8 cooldown_ms
             FROM metadata_http_gate WHERE provider='listenbrainz'`,[owner,leaseMs,listenBrainzIntervalMs])).rows[0];
           if(!result)throw Error('ListenBrainz gate is not initialized');return result;
         });

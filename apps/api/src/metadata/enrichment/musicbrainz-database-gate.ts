@@ -22,13 +22,14 @@ export class MusicBrainzDatabaseGate implements MusicBrainzRequestGate {
         signal?.throwIfAborted();const began=performance.now();
         const result=await this.db.transaction(async tx=>{
           await tx.query("SET LOCAL lock_timeout='1s'");await tx.query("SET LOCAL statement_timeout='2s'");
+          // Clamp the initial -infinity sentinel before PostgreSQL 16 arithmetic.
           const row=(await tx.query<{claimed:boolean;wait_ms:number}>(`WITH claimed AS (
             UPDATE metadata_http_gate SET owner=$1,lease_until=clock_timestamp()+$2*interval '1 millisecond'
             WHERE provider='musicbrainz' AND next_at<=clock_timestamp()
               AND (owner IS NULL OR lease_until+$3*interval '1 millisecond'<=clock_timestamp()) RETURNING 1
           ) SELECT EXISTS(SELECT 1 FROM claimed) claimed,
             GREATEST(0,EXTRACT(EPOCH FROM (GREATEST(next_at,
-              COALESCE(lease_until+$3*interval '1 millisecond','-infinity'))-clock_timestamp()))*1000)::float8 wait_ms
+              COALESCE(lease_until+$3*interval '1 millisecond','-infinity'),clock_timestamp())-clock_timestamp()))*1000)::float8 wait_ms
             FROM metadata_http_gate WHERE provider='musicbrainz'`,[owner,leaseMs,musicBrainzIntervalMs])).rows[0];
           if(!row)throw Error('MusicBrainz gate is not initialized');return row;
         });
