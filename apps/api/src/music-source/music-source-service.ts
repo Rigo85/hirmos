@@ -24,6 +24,7 @@ import { trackKey, type FavoriteRepository } from '../favorites/favorite-reposit
 import type { ImageCacheService } from '../cache/image-cache-service.js';
 import type { LyricsObjectCache } from '../cache/lyrics-object-cache.js';
 import type { TopSongsRepository, TopSongsOutcome } from '../cache/top-songs-repository.js';
+import type { PublishedArtistAccess } from '../metadata/enrichment/published-artist-reader.js';
 
 export class MusicSourceUnavailableError extends Error {}
 
@@ -54,6 +55,7 @@ export class MusicSourceService {
     private readonly imageCache?: ImageCacheService,
     private readonly lyricsObjectCache?: LyricsObjectCache,
     private readonly topSongs?: TopSongsRepository,
+    private readonly publishedArtists?: PublishedArtistAccess,
   ) {}
 
   public async currentForAdmin(): Promise<AdminMusicSource | null> {
@@ -151,7 +153,7 @@ export class MusicSourceService {
       ? { ...(await this.catalog!.search(source.id, query, offset)), nextCursor: null }
       : await this.adapterFor(source).search(query, cursor, AbortSignal.timeout(10_000));
     return {
-      artists: result.artists.map((artist) => publicArtist(source.id, artist)),
+      artists: await this.publishedArtistCards(result.artists.map(artist=>publicArtist(source.id,artist))),
       albums: result.albums.map((album) => publicAlbum(source.id, album)),
       tracks: await this.personalizeTracks(
         userId, result.tracks.map((track) => publicTrack(source.id, track)),
@@ -221,7 +223,7 @@ export class MusicSourceService {
       kind,
       period,
       dataSince,
-      artists: artists.slice(0, limit),
+      artists: await this.publishedArtistCards(artists.slice(0,limit)),
       albums: albums.slice(0, limit),
       tracks: await this.personalizeTracks(userId, visibleTracks),
       nextCursor: hasMore ? String(offset + limit) : null,
@@ -277,7 +279,7 @@ export class MusicSourceService {
       : all!.slice(offset, offset + limit + 1);
     const page = artists.slice(0, limit);
     return {
-      artists: page.map((artist) => publicArtist(source.id, artist)),
+      artists: await this.publishedArtistCards(page.map(artist=>publicArtist(source.id,artist))),
       nextCursor: mirrorReady
         ? artists.length > limit ? String(offset + page.length) : null
         : offset + page.length < all!.length ? String(offset + page.length) : null,
@@ -355,8 +357,29 @@ export class MusicSourceService {
     };
   }
 
+  private async publishedArtistCards<T extends Artist>(artists:T[]):Promise<T[]>{
+    if(!this.publishedArtists||!artists.length)return artists;
+    const groups=new Map<string,string[]>();
+    for(const artist of artists){const ref=decodeTrackReference(artist.id);if(!ref)continue;
+      groups.set(ref.sourceId,[...(groups.get(ref.sourceId)??[]),ref.remoteId]);}
+    const available=new Set<string>();
+    for(const [sourceId,ids] of groups)for(const id of await this.publishedArtists.imageReferences(sourceId,ids))
+      available.add(encodeTrackReference(sourceId,id));
+    return artists.map(artist=>({...artist,coverUrl:available.has(artist.id)?publishedArtistImageUrl(artist.id):null}));
+  }
+
   public async artist(userId: string, reference: string): Promise<ArtistDetail> {
     const { source, remoteId: requestedId } = await this.resolveReference(reference);
+    if(this.publishedArtists){
+      const result=await this.publishedArtists.detail(source.id,requestedId);
+      return {...publicArtist(source.id,result.artist,true),
+        coverUrl:result.hasImage?publishedArtistImageUrl(encodeTrackReference(source.id,result.artist.id)):null,
+        albumCount:result.albums.length,songCount:result.songCount,
+        albums:result.albums.map(album=>publicAlbum(source.id,album)),genres:result.genres,
+        biography:result.biography,externalUrl:result.externalUrl,metadataAttribution:result.metadataAttribution,
+        similarArtists:await this.publishedArtistCards(result.similarArtists.map(artist=>publicArtist(source.id,artist))),
+        topTracks:await this.personalizeTracks(userId,result.topTracks.map(track=>publicTrack(source.id,track)))};
+    }
     const identity = await this.catalog?.artistIdentity(source.id, requestedId);
     const remoteId = identity?.preferredId ?? requestedId;
     const cached = await this.catalog?.artistDetail(source.id, remoteId).catch(() => null) ?? null;
@@ -394,6 +417,7 @@ export class MusicSourceService {
     source: StoredMusicSource,
     remoteId: string,
   ): Promise<import('./music-source-adapter.js').SourceArtistDetail> {
+    if(this.publishedArtists)throw new MusicSourceUnavailableError('Legacy artist metadata writer is disabled');
     const artist = await this.adapterFor(source).getArtist(remoteId, AbortSignal.timeout(10_000));
     await this.catalog?.observeArtistDetail(source.id, artist).catch(() => undefined);
     if (this.topSongs && artist.topTracksAvailable !== false) {
@@ -414,6 +438,7 @@ export class MusicSourceService {
 
   public async artistGenreTags(reference: string) {
     const { source, remoteId: requestedId } = await this.resolveReference(reference);
+    if(this.publishedArtists)return this.publishedArtists.genres(source.id,requestedId);
     const remoteId = (await this.catalog?.artistIdentity(source.id, requestedId))?.preferredId ?? requestedId;
     const key = `${source.id}:${remoteId}`;
     let lookup = this.artistTagLookups.get(key);
@@ -441,6 +466,7 @@ export class MusicSourceService {
 
   public async cover(reference: string, size = 320, signal?: AbortSignal): Promise<SourceMedia> {
     const { source, remoteId } = await this.resolveReference(reference);
+    if (remoteId.startsWith('hirmos-meta:')) throw new MusicSourceUnavailableError('Internal image references require the artist image reader');
     const adapter = this.adapterFor(source);
     if (!this.imageCache) return adapter.getCoverArt(remoteId, size, signal);
     return this.imageCache.get({
@@ -451,7 +477,14 @@ export class MusicSourceService {
     });
   }
 
+  public async artistImage(reference:string,signal?:AbortSignal):Promise<SourceMedia|null>{
+    const {source,remoteId}=await this.resolveReference(reference);
+    if(!this.publishedArtists)throw new MusicSourceUnavailableError('Published artist images are not enabled');
+    return this.publishedArtists.image(source.id,remoteId,signal);
+  }
+
   public async warmCover(sourceId: string, remoteId: string, size = 320, force = false): Promise<void> {
+    if (remoteId.startsWith('hirmos-meta:')) throw new MusicSourceUnavailableError('Internal image references require the artist image reader');
     if (!this.imageCache) throw new MusicSourceUnavailableError('Image cache is not configured');
     const source = await this.requireCurrent();
     if (source.id !== sourceId) {
@@ -465,6 +498,7 @@ export class MusicSourceService {
   }
 
   public async warmArtistMetadata(sourceId: string, remoteId: string): Promise<void> {
+    if(this.publishedArtists)throw new MusicSourceUnavailableError('Legacy artist metadata writer is disabled');
     const source = await this.requireCurrent();
     if (source.id !== sourceId) {
       throw new MusicSourceUnavailableError('Music source is no longer active');
@@ -476,6 +510,7 @@ export class MusicSourceService {
   public async refreshArtistTopSongs(
     sourceId: string, remoteArtistId: string,
   ): Promise<TopSongsOutcome> {
+    if(this.publishedArtists)throw new MusicSourceUnavailableError('Legacy popular tracks writer is disabled');
     if (!this.topSongs) throw new MusicSourceUnavailableError('Top songs cache is not configured');
     const source = await this.requireCurrent();
     if (source.id !== sourceId) {
@@ -1047,11 +1082,13 @@ function publicTrack(sourceId: string, track: SourceTrack): Track {
   };
 }
 
-function publicArtist(sourceId: string, artist: SourceArtist): Artist {
+function publishedArtistImageUrl(reference:string):string{return `/api/library/artists/${reference}/image`;}
+
+function publicArtist(sourceId: string, artist: SourceArtist,published=false): Artist {
   return {
     id: encodeTrackReference(sourceId, artist.id),
     name: artist.name,
-    coverUrl: artist.coverArtId
+    coverUrl: published?publishedArtistImageUrl(encodeTrackReference(sourceId,artist.id)):artist.coverArtId
       ? `/api/music/covers/${encodeTrackReference(sourceId, artist.coverArtId)}` : null,
     albumCount: artist.albumCount,
     favorite: artist.favorite,

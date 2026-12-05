@@ -153,6 +153,7 @@ export class CacheRepository {
     sourceId?: string;
     entityType?: 'artist' | 'album' | 'track';
     remoteEntityId?: string;
+    imageOwnerArtistId?: string;
     variant: string;
     objectHash: string;
     relativePath: string;
@@ -163,12 +164,13 @@ export class CacheRepository {
       `INSERT INTO cache_entries
          (namespace, cache_key, source_id, entity_type, remote_entity_id, variant,
           object_hash, relative_path, content_type, byte_length, content_hash,
-          access_count)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $7, 1)
+          access_count, image_owner_artist_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $7, 1, $11)
        ON CONFLICT (namespace, cache_key) DO UPDATE SET
          source_id = EXCLUDED.source_id,
          entity_type = EXCLUDED.entity_type,
          remote_entity_id = EXCLUDED.remote_entity_id,
+         image_owner_artist_id = EXCLUDED.image_owner_artist_id,
          variant = EXCLUDED.variant,
          object_hash = EXCLUDED.object_hash,
          relative_path = EXCLUDED.relative_path,
@@ -180,7 +182,7 @@ export class CacheRepository {
          access_count = cache_entries.access_count + 1`,
       [input.namespace, input.key, input.sourceId ?? null, input.entityType ?? null,
        input.remoteEntityId ?? null, input.variant, input.objectHash, input.relativePath,
-       input.contentType, input.byteLength],
+       input.contentType, input.byteLength, input.imageOwnerArtistId ?? null],
     );
     await this.forgetOrphan(input.objectHash);
   }
@@ -218,6 +220,10 @@ export class CacheRepository {
       `SELECT namespace, cache_key, relative_path, content_hash, content_type, byte_length
          FROM cache_entries entry
         WHERE namespace IN ('image', 'provider', 'analysis')
+          AND NOT EXISTS(SELECT 1 FROM hirmos_preserved_artist_metadata pm WHERE pm.source_id=entry.source_id AND pm.capability='image' AND pm.selected->>'remoteId'=entry.remote_entity_id)
+          AND NOT EXISTS (SELECT 1 FROM catalog_artists owner
+            WHERE owner.source_id=entry.source_id AND owner.remote_artist_id=ANY(hirmos_artist_member_ids(entry.source_id,entry.image_owner_artist_id))
+              AND owner.missing_since IS NULL)
           AND (protected_until IS NULL OR protected_until < now())
           AND (previous_image_expires_at IS NULL OR previous_image_expires_at <= now())
           AND (
@@ -259,6 +265,10 @@ export class CacheRepository {
   public async removeEntry(namespace: CacheEvictionCandidate['namespace'], key: string, expectedHash: string): Promise<boolean> {
     const removed = await this.db.query<{ object_hash: string }>(
       `DELETE FROM cache_entries entry WHERE namespace = $1 AND cache_key = $2 AND object_hash = $3
+         AND NOT EXISTS(SELECT 1 FROM hirmos_preserved_artist_metadata pm WHERE pm.source_id=entry.source_id AND pm.capability='image' AND pm.selected->>'remoteId'=entry.remote_entity_id)
+          AND NOT EXISTS (SELECT 1 FROM catalog_artists owner
+           WHERE owner.source_id=entry.source_id AND owner.remote_artist_id=ANY(hirmos_artist_member_ids(entry.source_id,entry.image_owner_artist_id))
+             AND owner.missing_since IS NULL)
          AND namespace <> 'lyrics' AND (protected_until IS NULL OR protected_until < now())
           AND (previous_image_expires_at IS NULL OR previous_image_expires_at <= now())
          AND (namespace <> 'image'

@@ -34,7 +34,7 @@ import { DownloadBadgeComponent } from './download-badge.component';
       }
     </button>
     <div class="track-row__copy">
-      <button class="track-row__title" type="button" (click)="activate()" [attr.aria-label]="actionLabel()">{{ track().title }}</button>
+      <button class="track-row__title" type="button" (click)="activate()" [attr.aria-label]="actionLabel()" [title]="displayTitle()">{{ displayTitle() }}</button>
       <div class="track-row__meta" [class.track-row__meta--same-artist]="sameArtist()" [class.track-row__meta--same-album]="sameAlbum()">
         @if (track().artistId) { <a class="track-row__artist" [routerLink]="['/artists', track().artistId]">{{ track().artist }}</a> }
         @else { <span class="track-row__artist">{{ track().artist }}</span> }
@@ -102,8 +102,12 @@ export class TrackRowComponent {
     this.isCurrent() && this.playback.snapshot()?.status === 'playing',
   );
   protected readonly actionLabel = computed(() =>
-    `${this.isPlaying() ? 'Pausar' : 'Reproducir'} ${this.track().title}`,
+    `${this.isPlaying() ? 'Pausar' : 'Reproducir'} ${this.displayTitle()}`,
   );
+  protected readonly displayTitle = computed(() => {
+    const track=this.track(),label=track.versionLabel;
+    return label&&!track.title.toLocaleLowerCase().includes(label.toLocaleLowerCase())?`${track.title} · ${label}`:track.title;
+  });
   protected readonly isFavorite = computed(() => this.favorites.isFavorite(this.track()));
 
   protected activate(): void {

@@ -15,36 +15,25 @@ export class CatalogRepository {
   public async artistIdentity(sourceId: string, remoteArtistId: string): Promise<{
     preferredId: string; memberIds: string[];
   }> {
-    const result = await this.db.query<{ remote_artist_id: string; preferred_for_navigation: boolean }>(
-      `SELECT sibling.remote_artist_id, sibling.preferred_for_navigation
-         FROM canonical_artist_members member
-         JOIN canonical_artist_members sibling
-           ON sibling.canonical_artist_id = member.canonical_artist_id
-          AND sibling.source_id = member.source_id
-        WHERE member.source_id = $1 AND member.remote_artist_id = $2
-        ORDER BY sibling.remote_artist_id`, [sourceId, remoteArtistId],
-    );
-    return {
-      preferredId: result.rows.find(row => row.preferred_for_navigation)?.remote_artist_id ?? remoteArtistId,
-      memberIds: result.rows.length ? result.rows.map(row => row.remote_artist_id) : [remoteArtistId],
-    };
+    const row = (await this.db.query<{preferred_id:string|null;member_ids:string[]}>(
+      `SELECT preferred_id,member_ids FROM hirmos_artist_navigation WHERE source_id=$1 AND remote_artist_id=$2`,
+      [sourceId,remoteArtistId])).rows[0];
+    return {preferredId:row?.preferred_id??remoteArtistId,memberIds:row?.member_ids??[remoteArtistId]};
   }
 
   public async artistLibrary(sourceId: string, memberIds: string[]): Promise<{
     albums: SourceAlbum[]; songCount: number;
   } | null> {
     if (!await this.isReady(sourceId)) return null;
-    const [albums, tracks] = await Promise.all([
-      this.db.query<AlbumRow>(
+    const albums = await this.db.query<AlbumRow>(
         `SELECT * FROM catalog_albums
           WHERE source_id = $1 AND remote_artist_id = ANY($2::text[])
             AND missing_since IS NULL
-          ORDER BY release_year NULLS LAST, lower(name), remote_album_id`, [sourceId, memberIds]),
-      this.db.query<{ count: string }>(
+          ORDER BY release_year NULLS LAST, lower(name), remote_album_id`, [sourceId, memberIds]);
+    const tracks = await this.db.query<{ count: string }>(
         `SELECT count(*) FROM catalog_tracks
           WHERE source_id = $1 AND remote_artist_id = ANY($2::text[])
-            AND missing_since IS NULL`, [sourceId, memberIds]),
-    ]);
+            AND missing_since IS NULL`, [sourceId, memberIds]);
     return { albums: albums.rows.map(mapAlbumRow), songCount: Number(tracks.rows[0]?.count ?? 0) };
   }
 
@@ -317,9 +306,8 @@ export class CatalogRepository {
     const result = await this.db.query<{
       artists: string; albums: string; tracks: string; genres: string; synced_at: Date | null;
     }>(
-      `SELECT
-         (SELECT count(*) FROM catalog_artists
-           WHERE source_id = $1 AND missing_since IS NULL)::text AS artists,
+      `WITH ${artistCardsSql()} SELECT
+         (SELECT count(*) FROM artist_cards)::text AS artists,
          (SELECT count(*) FROM catalog_albums
            WHERE source_id = $1 AND missing_since IS NULL)::text AS albums,
          (SELECT count(*) FROM catalog_tracks
@@ -348,9 +336,9 @@ export class CatalogRepository {
 
   public async listArtists(sourceId: string, limit: number, offset: number): Promise<SourceArtist[]> {
     const result = await this.db.query<ArtistRow>(
-      `SELECT remote_artist_id, name, cover_art_id, album_count, musicbrainz_artist_id
-         FROM catalog_artists
-        WHERE source_id = $1 AND missing_since IS NULL
+      `WITH ${artistCardsSql()}
+       SELECT remote_artist_id, name, cover_art_id, album_count, musicbrainz_artist_id
+         FROM artist_cards
         ORDER BY lower(name), remote_artist_id LIMIT $2 OFFSET $3`,
       [sourceId, limit, offset],
     );
@@ -412,11 +400,13 @@ export class CatalogRepository {
     const pattern = `%${query}%`;
     const [artists, albums, tracks] = await Promise.all([
       this.db.query<ArtistRow>(
-        `SELECT remote_artist_id, name, cover_art_id, album_count, musicbrainz_artist_id
-           FROM catalog_artists
-          WHERE source_id = $1 AND missing_since IS NULL AND name ILIKE $2
-          ORDER BY (lower(name) = lower($3)) DESC,
-                   (lower(name) LIKE lower($3) || '%') DESC, lower(name)
+        `WITH ${artistCardsSql()}
+         SELECT remote_artist_id, name, cover_art_id, album_count, musicbrainz_artist_id
+           FROM artist_cards
+          WHERE EXISTS (SELECT 1 FROM unnest(aliases) alias WHERE alias ILIKE $2)
+          ORDER BY EXISTS (SELECT 1 FROM unnest(aliases) alias WHERE lower(alias)=lower($3)) DESC,
+                   EXISTS (SELECT 1 FROM unnest(aliases) alias WHERE lower(alias) LIKE lower($3)||'%') DESC,
+                   lower(name), remote_artist_id
           LIMIT 12 OFFSET $4`,
         [sourceId, pattern, query, offset],
       ),
@@ -665,6 +655,29 @@ function trackSelect(): string {
                  bit_depth, sampling_rate, channel_count, bpm, replay_gain,
                  source_created_at
             FROM catalog_tracks`;
+}
+
+/** Group confirmed, explicitly preferred identities before search/pagination.
+ * A name match never establishes a union. Unconfigured or retired preferences
+ * do not hide otherwise active entries. Original catalog IDs remain untouched.
+ */
+function artistCardsSql():string {
+  return `artist_navigation AS MATERIALIZED (SELECT * FROM hirmos_artist_navigation WHERE source_id=$1),
+  artist_members AS MATERIALIZED (
+    SELECT a.remote_artist_id AS member_id,a.name AS alias_name,n.preferred_id AS navigation_id
+      FROM catalog_artists a JOIN artist_navigation n USING(source_id,remote_artist_id)
+      WHERE a.source_id=$1 AND n.preferred_id IS NOT NULL
+  ), artist_groups AS MATERIALIZED (
+    SELECT navigation_id, array_agg(DISTINCT alias_name) AS aliases,
+           array_agg(member_id) AS members FROM artist_members GROUP BY navigation_id
+  ), artist_cards AS MATERIALIZED (
+    SELECT a.remote_artist_id,a.name,a.cover_art_id,a.musicbrainz_artist_id,g.aliases,
+           (SELECT count(*)::integer FROM catalog_albums album
+             WHERE album.source_id=$1 AND album.remote_artist_id=ANY(g.members)
+               AND album.missing_since IS NULL) AS album_count
+      FROM artist_groups g JOIN catalog_artists a
+        ON a.source_id=$1 AND a.remote_artist_id=g.navigation_id
+  )`;
 }
 
 function mapArtistRow(row: ArtistRow): SourceArtist {

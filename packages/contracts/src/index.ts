@@ -169,6 +169,8 @@ export type TopSongsRefreshTriggerResponse = z.infer<typeof topSongsRefreshTrigg
 export const trackSchema = z.object({
   id: z.string(),
   title: z.string(),
+  /** Reviewed presentation hint for a selected version; does not change identity. */
+  versionLabel: z.string().min(1).max(200).optional(),
   artist: z.string(),
   artistId: z.string().nullable(),
   album: z.string(),
@@ -227,6 +229,13 @@ export const artistGenreTagSchema = z.object({
 });
 export type ArtistGenreTag = z.infer<typeof artistGenreTagSchema>;
 
+export const metadataAttributionSchema = z.object({
+  field: z.enum(['biography', 'image', 'genres', 'related', 'popular']),
+  historical: z.boolean(),
+  sources: z.array(z.object({name:z.string(),url:z.string().nullable(),license:z.string().nullable()})),
+});
+export type MetadataAttribution = z.infer<typeof metadataAttributionSchema>;
+
 export const artistDetailSchema = artistSchema.extend({
   albums: z.array(albumSchema),
   // Unknown until the source has a complete local catalog. Never sum album sizes.
@@ -236,11 +245,13 @@ export const artistDetailSchema = artistSchema.extend({
   externalUrl: z.url().nullable(),
   similarArtists: z.array(artistSchema),
   topTracks: z.array(trackSchema),
+  metadataAttribution: z.array(metadataAttributionSchema).optional(),
 });
 export type ArtistDetail = z.infer<typeof artistDetailSchema>;
 
 export const artistGenreTagsResponseSchema = z.object({
   genres: z.array(artistGenreTagSchema),
+  metadataAttribution: z.array(metadataAttributionSchema).optional(),
 });
 export type ArtistGenreTagsResponse = z.infer<typeof artistGenreTagsResponseSchema>;
 

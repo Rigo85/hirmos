@@ -7,8 +7,9 @@ import { firstValueFrom } from 'rxjs';
 import { PlaybackSyncService } from '../../core/playback-sync.service';
 import { TrackRowComponent } from '../../shared/track-row.component';
 import { LazyCoverDirective } from '../../shared/lazy-cover.directive';
+import { MetadataCreditsComponent } from '../../shared/metadata-credits.component';
 
-@Component({ selector: 'app-artist', imports: [RouterLink, TrackRowComponent, LazyCoverDirective], templateUrl: './artist.component.html' })
+@Component({ selector: 'app-artist', imports: [RouterLink, TrackRowComponent, LazyCoverDirective,MetadataCreditsComponent], templateUrl: './artist.component.html' })
 export class ArtistComponent {
   private readonly http = inject(HttpClient);
   private readonly route = inject(ActivatedRoute);
@@ -56,7 +57,12 @@ export class ArtistComponent {
       ));
       const current = this.artist();
       if (current && !this.destroyRef.destroyed && version === this.loadVersion) {
-        this.artist.set({ ...current, genres: response.genres });
+        this.artist.set({ ...current, genres: response.genres,
+          ...(response.metadataAttribution ? {metadataAttribution:[
+            ...(current.metadataAttribution??[]).filter(entry=>entry.field!=='genres'),
+            ...response.metadataAttribution.filter(entry=>entry.field==='genres'),
+          ]}:{}),
+        });
       }
     } catch {
       // Local OpenSubsonic genres remain usable when public metadata is unavailable.

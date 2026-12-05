@@ -10,8 +10,10 @@ export interface ThirdPartyRequestEvent {
   elapsedMs: number;
   outcome: ThirdPartyRequestOutcome;
   status?: number;
-  reason?: 'http' | 'network' | 'timeout' | 'unknown';
+  reason?: 'http' | 'network' | 'timeout' | 'unknown' | 'provider_error' | 'invalid_response';
   retryDelayMs?: number;
+  diagnostic?:string;
+  row?:number;
 }
 
 export class ThirdPartyTelemetry {

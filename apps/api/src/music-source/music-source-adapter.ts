@@ -61,6 +61,7 @@ export interface SourceArtistDetail extends SourceArtist {
 export interface SourceTrack {
   id: string;
   title: string;
+  versionLabel?: string;
   artist: string;
   artistId: string | null;
   album: string;

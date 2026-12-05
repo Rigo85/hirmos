@@ -9,7 +9,7 @@
           <div class="artist-popular"><div class="section-heading"><h2>Canciones populares</h2>@if (item.topTracks.length > 5) { <span class="popular-tracks-count">{{ item.topTracks.length }} canciones</span> }</div><ol id="artist-popular-tracks" class="track-results artist-top-tracks" aria-label="Canciones populares del artista">@for (track of item.topTracks; track track.id; let index = $index) { <li appTrackRow [track]="track" [position]="index + 1" (playTrack)="play(track)"></li> }</ol></div>
         }
         @if (item.biography) {
-          <aside class="artist-biography"><p class="eyebrow">ACERCA DE</p><h2>{{ item.name }}</h2><p>{{ item.biography }}</p>@if (item.externalUrl) { <a [href]="item.externalUrl" target="_blank" rel="noopener noreferrer">Más información en Last.fm <span aria-hidden="true">↗</span></a> }</aside>
+          <aside class="artist-biography"><p class="eyebrow">ACERCA DE</p><h2>{{ item.name }}</h2><p>{{ item.biography }}</p>@if (item.externalUrl) { <a [href]="item.externalUrl" target="_blank" rel="noopener noreferrer">Más información <span aria-hidden="true">↗</span></a> }</aside>
         }
       </section>
     }
@@ -17,5 +17,6 @@
     @if (item.similarArtists.length) {
       <section class="music-section"><div class="section-heading"><div><p class="eyebrow">PARA SEGUIR EXPLORANDO</p><h2>Artistas relacionados</h2></div></div><div class="artist-grid artist-grid--related">@for (related of item.similarArtists; track related.id) { <a class="artist-card" [routerLink]="['/artists', related.id]">@if (related.coverUrl) { <img [appLazyCover]="related.coverUrl" [coverSize]="320" [alt]="related.name"> } @else { <span>{{ related.name.slice(0, 2).toUpperCase() }}</span> }<strong>{{ related.name }}</strong></a> }</div></section>
     }
+    <app-metadata-credits [entries]="item.metadataAttribution ?? []" />
   }
 </div>

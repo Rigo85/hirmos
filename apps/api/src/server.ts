@@ -25,6 +25,7 @@ import { AmllLyricsProvider } from './lyrics/amll-lyrics-provider.js';
 import { ArtistTagService } from './metadata/artist-tag-service.js';
 import { LastFmTagProvider } from './metadata/lastfm-tag-provider.js';
 import { MusicBrainzTagProvider } from './metadata/musicbrainz-tag-provider.js';
+import {MusicBrainzDatabaseGate} from './metadata/enrichment/musicbrainz-database-gate.js';
 import { TagRepository } from './metadata/tag-repository.js';
 import { FavoriteRepository } from './favorites/favorite-repository.js';
 import { ThirdPartyTelemetry } from './integrations/third-party-request.js';
@@ -44,6 +45,9 @@ import { MetadataWarmWorker } from './cache/metadata-warm-worker.js';
 import { TopSongsRepository } from './cache/top-songs-repository.js';
 import { TopSongsWorker } from './cache/top-songs-worker.js';
 import { drainBeforeClose } from './shutdown.js';
+import {readFileSync} from 'node:fs';
+import {createEnrichmentRuntime} from './metadata/enrichment/enrichment-runtime.js';
+import {configuredReportDelivery} from './metadata/enrichment/review-notifications.js';
 
 const config = loadConfig();
 const thirdPartyTelemetry = new ThirdPartyTelemetry();
@@ -78,10 +82,20 @@ const imageCache = cacheRepository && objectStore
 const lyricsObjectCache = cacheRepository && objectStore
   ? new LyricsObjectCache(cacheRepository, objectStore) : undefined;
 await objectStore?.initialize();
-const artistTagService = database
+const independentMetadata=config.HIRMOS_METADATA_MODE==='independent';
+if(independentMetadata&&(!database||!objectStore))throw Error('Independent metadata requires PostgreSQL and an object store');
+const metadataToken=independentMetadata&&config.LISTENBRAINZ_TOKEN_FILE?readFileSync(config.LISTENBRAINZ_TOKEN_FILE,'utf8').trim():null;
+const mailProvider = await createSmtpMailProvider(config, thirdPartyTelemetry);
+if(metadataToken&&!/^[\w-]{8,256}$/.test(metadataToken))throw Error('Invalid ListenBrainz credential file');
+const enrichment=independentMetadata&&database&&objectStore?createEnrichmentRuntime(database,objectStore,{
+  musicBrainzDatabaseUrl:config.MUSICBRAINZ_DATABASE_URL,
+  reportDelivery:await configuredReportDelivery(config.HIRMOS_METADATA_REPORT_FILE,mailProvider),
+  token:()=>metadataToken,telemetry:thirdPartyTelemetry,observe:event=>console.info(JSON.stringify({metadata:event})),
+}):undefined;
+const artistTagService = database && !independentMetadata
   ? new ArtistTagService(
       new TagRepository(database),
-      [new MusicBrainzTagProvider(fetch, thirdPartyTelemetry), ...(config.LASTFM_API_KEY
+      [new MusicBrainzTagProvider(fetch, thirdPartyTelemetry,new MusicBrainzDatabaseGate(database)), ...(config.LASTFM_API_KEY
         ? [new LastFmTagProvider(config.LASTFM_API_KEY, fetch, thirdPartyTelemetry)] : [])],
     )
   : undefined;
@@ -103,6 +117,7 @@ const musicSourceService = database && config.DATA_ENCRYPTION_KEY
       imageCache,
       lyricsObjectCache,
       topSongsRepository,
+      enrichment?.reader,
     )
   : undefined;
 const playbackService = database
@@ -118,7 +133,7 @@ const app = await buildApp({
   revocations,
   musicSourceService,
   catalogSync,
-  topSongsRefresh: topSongsRepository,
+  topSongsRefresh: enrichment?.refresh ?? topSongsRepository,
   database: database ?? undefined,
 });
 thirdPartyTelemetry.attachLogger(app.log);
@@ -135,16 +150,17 @@ const lyricsCacheBackfillWorker = lyricsRepository && lyricsObjectCache
   ? new LyricsCacheBackfillWorker(lyricsRepository, lyricsObjectCache, app.log)
   : null;
 const imageWarmWorker = database && imageCache && musicSourceService
-  ? new ImageWarmWorker(new ImageWarmRepository(database), musicSourceService, app.log)
+  ? new ImageWarmWorker(new ImageWarmRepository(database,!independentMetadata), musicSourceService, app.log)
   : null;
-const metadataWarmWorker = database && musicSourceService
+const metadataWarmWorker = database && musicSourceService && !independentMetadata
   ? new MetadataWarmWorker(new MetadataWarmRepository(database), musicSourceService, app.log)
   : null;
-const topSongsWorker = topSongsRepository && musicSourceService
+const topSongsWorker = topSongsRepository && musicSourceService && !independentMetadata
   ? new TopSongsWorker(topSongsRepository, musicSourceService, app.log)
   : null;
 catalogSync?.setAfterSync(async (result) => {
   await imageWarmWorker?.enqueueNow();
+  if(enrichment){await enrichment.afterCatalogSync();return;}
   await metadataWarmWorker?.enqueueNow();
   if (result.affectedArtistIds.length) {
     await topSongsRepository?.enqueueAffected(result.sourceId, result.affectedArtistIds);
@@ -159,7 +175,6 @@ const catalogSyncWorker = catalogSync
     )
   : null;
 const io = createSocketServer(app.server, config, authService, playbackService, revocations, app.log);
-const mailProvider = await createSmtpMailProvider(config, thirdPartyTelemetry);
 const outboxWorker = database && outboxCipher && mailProvider
   ? new OutboxWorker(new OutboxRepository(database), outboxCipher, mailProvider, app.log)
   : null;
@@ -182,6 +197,7 @@ async function shutdown(signal: string): Promise<void> {
         () => cacheMaintenanceWorker?.stop(), () => lyricsCacheBackfillWorker?.stop(),
         () => imageWarmWorker?.stop(), () => metadataWarmWorker?.stop(),
         () => topSongsWorker?.stop(), () => outboxWorker?.stop(),
+        () => enrichment?.worker.stop(),
         () => playbackActivityProjector?.stop(),
         () => io.drain(),
         () => new Promise<void>(resolve => { io.close(() => resolve()); }),
@@ -207,6 +223,7 @@ try {
   imageWarmWorker?.start();
   metadataWarmWorker?.start();
   topSongsWorker?.start();
+  enrichment?.worker.start();
 } catch (error) {
   app.log.fatal(error, 'Failed to start Hirmos');
   await shutdown('startup-error');

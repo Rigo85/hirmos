@@ -15,10 +15,15 @@ export interface ArtistTagProvider {
   find(input: ArtistTagLookup, signal?: AbortSignal): Promise<ProviderTag[]>;
 }
 
-export interface TagEvidence {
-  provider: 'opensubsonic' | 'musicbrainz' | 'lastfm';
+export interface GenreEvidence {
+  provider: string;
   rawName: string;
   normalizedName: string;
   category: TagCategory;
   score: number;
+}
+
+/** Compatibility type for the legacy writer; the new resolver uses the registry. */
+export interface TagEvidence extends GenreEvidence {
+  provider: 'opensubsonic' | 'musicbrainz' | 'lastfm';
 }

@@ -16,7 +16,7 @@ export interface ImageWarmQueueStats {
 }
 
 export class ImageWarmRepository {
-  public constructor(private readonly db: Database) {}
+  public constructor(private readonly db: Database, private readonly includeArtists = true) {}
 
   public async enqueueCatalogImages(size = 320): Promise<number> {
     const result = await this.db.query<{ id: string }>(
@@ -27,7 +27,7 @@ export class ImageWarmRepository {
          UNION ALL
          SELECT source_id, cover_art_id, 20
            FROM catalog_artists
-          WHERE missing_since IS NULL AND cover_art_id IS NOT NULL
+          WHERE $2::boolean AND missing_since IS NULL AND cover_art_id IS NOT NULL
          UNION ALL
          SELECT source_id, cover_art_id, 10
            FROM catalog_tracks
@@ -57,7 +57,7 @@ export class ImageWarmRepository {
          lease_expires_at = NULL, last_error_code = NULL, updated_at = now()
        WHERE background_jobs.status = 'completed'
        RETURNING id`,
-      [size],
+      [size, this.includeArtists],
     );
     await this.completeAlreadyCached(size);
     await this.completeNoLongerReferenced(size);
@@ -79,7 +79,7 @@ export class ImageWarmRepository {
                  AND album.missing_since IS NULL
               UNION ALL
               SELECT 1 FROM catalog_artists artist
-               WHERE artist.source_id = (job.payload->>'sourceId')::uuid
+               WHERE $3::boolean AND artist.source_id = (job.payload->>'sourceId')::uuid
                  AND artist.cover_art_id = job.payload->>'remoteId'
                  AND artist.missing_since IS NULL
               UNION ALL
@@ -106,7 +106,7 @@ export class ImageWarmRepository {
        RETURNING job.id, job.payload->>'sourceId' AS source_id,
                  job.payload->>'remoteId' AS remote_id,
                  job.payload->>'size' AS size, job.attempts`,
-      [workerId, leaseMs],
+      [workerId, leaseMs, this.includeArtists],
     );
     const row = result.rows[0];
     return row ? {
@@ -184,30 +184,30 @@ export class ImageWarmRepository {
   }
 
   private async completeNoLongerReferenced(size: number): Promise<void> {
+    // Build the current cover inventory once. A correlated UNION per queued
+    // image repeatedly scans a large library during a cold-cache warmup.
     await this.db.query(
-      `UPDATE background_jobs job
+      `WITH referenced AS MATERIALIZED (
+         SELECT source_id,cover_art_id FROM catalog_albums
+           WHERE missing_since IS NULL AND cover_art_id IS NOT NULL
+         UNION
+         SELECT source_id,cover_art_id FROM catalog_artists
+           WHERE $2::boolean AND missing_since IS NULL AND cover_art_id IS NOT NULL
+         UNION
+         SELECT source_id,cover_art_id FROM catalog_tracks
+           WHERE missing_since IS NULL AND cover_art_id IS NOT NULL
+       ) UPDATE background_jobs job
           SET status = 'completed', lease_owner = NULL, lease_expires_at = NULL,
               last_error_code = NULL, updated_at = now()
         WHERE job.kind = 'image_warm'
           AND job.status IN ('pending', 'failed')
           AND job.payload->>'size' = $1::text
           AND NOT EXISTS (
-            SELECT 1 FROM catalog_albums album
-             WHERE album.source_id = (job.payload->>'sourceId')::uuid
-               AND album.cover_art_id = job.payload->>'remoteId'
-               AND album.missing_since IS NULL
-            UNION ALL
-            SELECT 1 FROM catalog_artists artist
-             WHERE artist.source_id = (job.payload->>'sourceId')::uuid
-               AND artist.cover_art_id = job.payload->>'remoteId'
-               AND artist.missing_since IS NULL
-            UNION ALL
-            SELECT 1 FROM catalog_tracks track
-             WHERE track.source_id = (job.payload->>'sourceId')::uuid
-               AND track.cover_art_id = job.payload->>'remoteId'
-               AND track.missing_since IS NULL
+            SELECT 1 FROM referenced r
+              WHERE r.source_id=(job.payload->>'sourceId')::uuid
+                AND r.cover_art_id=job.payload->>'remoteId'
           )`,
-      [size],
+      [size, this.includeArtists],
     );
   }
 }

@@ -69,6 +69,17 @@ describe('ArtistComponent', () => {
       'artist-id',
     );
   });
+  it('shows a reviewed version and queues only the visible local IDs without rewriting the track title',async()=>{
+    const fixture=TestBed.createComponent(ArtistComponent);fixture.detectChanges();
+    const http=TestBed.inject(HttpTestingController),artist=artistWithPopularTracks(2);
+    artist.topTracks[0]={...artist.topTracks[0]!,title:'A song',versionLabel:'Live'};
+    http.expectOne('/api/library/artists/artist-id').flush(artist);await fixture.whenStable();
+    http.expectOne('/api/library/artists/artist-id/genres').flush({genres:[]});await fixture.whenStable();fixture.detectChanges();
+    const buttons=popularTrackButtons(fixture.nativeElement);expect(buttons).toHaveLength(2);
+    expect(buttons[0].textContent).toContain('A song · Live');expect(buttons[0].getAttribute('aria-label')).toContain('Live');
+    buttons[0].click();expect(selectContext).toHaveBeenCalledWith(artist.topTracks,0,'artist','artist-id');
+    expect(artist.topTracks[0].title).toBe('A song');
+  });
   for (const lateError of [false, true]) {
     it(`ignores stale artist ${lateError ? 'failure' : 'success'} after navigating`, async () => {
       const fixture = TestBed.createComponent(ArtistComponent);
@@ -104,6 +115,26 @@ describe('ArtistComponent', () => {
     const pending = http.expectOne('/api/library/artists/artist-id');
     fixture.destroy();pending.flush(artistWithPopularTracks(0));
     await fixture.whenStable();http.expectNone('/api/library/artists/artist-id/genres');
+  });
+
+  it('shows provider-neutral attribution with its license and distinguishes preserved historical information',async()=>{
+    const fixture=TestBed.createComponent(ArtistComponent);fixture.detectChanges();
+    const http=TestBed.inject(HttpTestingController);
+    http.expectOne('/api/library/artists/artist-id').flush({...artistWithPopularTracks(0),biography:'Una biografía.',
+      externalUrl:'https://example.test/artist',metadataAttribution:[
+        {field:'biography',historical:false,sources:[{name:'Otro proveedor',url:'https://example.test/credit',license:'CC BY-SA'}]},
+        {field:'genres',historical:false,sources:[{name:'Géneros anteriores',url:null,license:null}]},
+        {field:'image',historical:true,sources:[{name:'OpenSubsonic',url:null,license:null}]}
+      ]});
+    await fixture.whenStable();http.expectOne('/api/library/artists/artist-id/genres').flush({genres:[],metadataAttribution:[]});
+    await fixture.whenStable();fixture.detectChanges();
+    const credits:HTMLElement=fixture.nativeElement.querySelector('[aria-label="Fuentes de información"]');
+    expect(credits.textContent).toContain('Otro proveedor');expect(credits.textContent).toContain('CC BY-SA');
+    expect(credits.textContent).toContain('Información conservada');
+    expect(credits.textContent).not.toContain('Géneros anteriores');
+    expect(credits.querySelector('a')?.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(fixture.nativeElement.textContent).not.toContain('Más información en Last.fm');
+    expect(fixture.nativeElement.textContent).toContain('Más información');http.verify();
   });
 
 });

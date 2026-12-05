@@ -13,7 +13,7 @@ import { CacheMaintenanceWorker } from '../apps/api/dist/cache/cache-maintenance
 import { ImageCacheService } from '../apps/api/dist/cache/image-cache-service.js';
 
 const url = new URL(process.env.HIRMOS_TEST_DATABASE_URL ?? '');
-assert.ok(['localhost', '127.0.0.1'].includes(url.hostname) && url.pathname === '/hirmos_core_test');
+assert.ok(['localhost', '127.0.0.1'].includes(url.hostname) && ['/hirmos_core_test','/hirmos_metadata_test'].includes(url.pathname));
 const admin = new pg.Client({ connectionString: url.href });
 await admin.connect();
 const schema = `hirmos_cache_gc_${randomUUID().replaceAll('-', '')}`;

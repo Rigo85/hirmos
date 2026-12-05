@@ -478,6 +478,26 @@ export async function registerMusicSourceRoutes(
     ));
   });
 
+  app.get('/api/library/artists/:reference/image', async (request, reply) => {
+    const denied=requireAuthentication(request,reply);
+    if(denied)return denied;
+    if(!service)return notConfigured(request,reply);
+    const {reference}=request.params as {reference:string};
+    reply.header('cache-control','private, no-cache').header('x-hirmos-account-id',request.authSession!.response.user.id);
+    const controller=new AbortController();
+    request.raw.once('aborted',()=>controller.abort());
+    reply.raw.once('close',()=>{if(!reply.raw.writableFinished)controller.abort();});
+    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
+    try {
+      const media=await service.artistImage(reference,signal);
+      if(!media)return reply.header('cache-control','private, no-store').code(404).send({code:'ARTIST_IMAGE_NOT_AVAILABLE'});
+      if(media.etag&&request.headers['if-none-match']===media.etag){
+        await media.body.cancel();return reply.code(304).header('etag',media.etag).send();
+      }
+      return sendMedia(reply,media,'private, no-cache',signal);
+    }catch(error){reply.header('cache-control','private, no-store');return mediaFailure(request,reply,error);}
+  });
+
   app.get('/api/music/covers/:reference', async (request, reply) => {
     const denied = requireAuthentication(request, reply);
     if (denied) return denied;

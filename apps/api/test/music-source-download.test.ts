@@ -21,3 +21,15 @@ it('resolves downloads only against the active source without a playback or cata
   await expect(service.download(encodeTrackReference(sourceId,'song'),signal)).resolves.toBe('synthetic-media');
   expect(getDownload).toHaveBeenCalledWith('song',signal);
 });
+
+it('never forwards the reserved metadata image namespace to the music source', async () => {
+  const sourceId='11111111-1111-4111-8111-111111111111',create=vi.fn();
+  const service=new MusicSourceService(
+    {current:async()=>({id:sourceId,enabled:true})} as unknown as MusicSourceRepository,
+    {} as SourceCredentialCipher,{create} as unknown as MusicSourceAdapterFactory,
+  );
+  const internal='hirmos-meta:artist-image:11111111-1111-4111-8111-111111111111';
+  await expect(service.cover(encodeTrackReference(sourceId,internal))).rejects.toThrow('Internal image');
+  await expect(service.warmCover(sourceId,internal)).rejects.toThrow('Internal image');
+  expect(create).not.toHaveBeenCalled();
+});

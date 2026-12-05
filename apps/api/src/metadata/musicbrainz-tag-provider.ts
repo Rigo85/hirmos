@@ -1,5 +1,6 @@
 import type { ArtistTagLookup, ArtistTagProvider, ProviderTag } from './tag-provider.js';
 import { fetchWithRetry, type ThirdPartyTelemetry } from '../integrations/third-party-request.js';
+import {musicBrainzProcessGate,type MusicBrainzRequestGate} from './enrichment/musicbrainz-provider.js';
 
 interface MusicBrainzArtist {
   id?: string;
@@ -10,12 +11,12 @@ interface MusicBrainzArtist {
 
 export class MusicBrainzTagProvider implements ArtistTagProvider {
   public readonly name = 'musicbrainz' as const;
-  private nextRequestAt = 0;
   private requestQueue: Promise<unknown> = Promise.resolve();
 
   public constructor(
     private readonly fetchImplementation: typeof fetch = fetch,
     private readonly telemetry?: ThirdPartyTelemetry,
+    private readonly gate:MusicBrainzRequestGate=musicBrainzProcessGate,
   ) {}
 
   public async find(input: ArtistTagLookup, signal?: AbortSignal): Promise<ProviderTag[]> {
@@ -39,11 +40,7 @@ export class MusicBrainzTagProvider implements ArtistTagProvider {
   private async request<T>(path: string, signal?: AbortSignal): Promise<T> {
     const queued = this.requestQueue.then(async () => {
       const rateLimitedFetch: typeof fetch = async (input, init) => {
-        const waitMs = Math.max(0, this.nextRequestAt - Date.now());
-        if (waitMs) await abortableDelay(waitMs, init?.signal ?? undefined);
-        if (init?.signal?.aborted) throw init.signal.reason;
-        this.nextRequestAt = Date.now() + 1_100;
-        return this.fetchImplementation(input, init);
+        return this.gate.fetch(this.fetchImplementation,input,init);
       };
       const response = await fetchWithRetry(rateLimitedFetch, new URL(path, 'https://musicbrainz.org'), {
         headers: {
@@ -73,15 +70,4 @@ function exactArtistId(artists: MusicBrainzArtist[], expected: string): string |
     && artist.name?.trim().toLocaleLowerCase() === normalized
     && (artist.score ?? 100) >= 90);
   return exact?.id ?? null;
-}
-
-function abortableDelay(milliseconds: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(signal.reason);
-    const timeout = setTimeout(resolve, milliseconds);
-    signal?.addEventListener('abort', () => {
-      clearTimeout(timeout);
-      reject(signal.reason);
-    }, { once: true });
-  });
 }

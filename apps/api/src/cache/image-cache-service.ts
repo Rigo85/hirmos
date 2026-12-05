@@ -27,7 +27,12 @@ interface ImageCacheOptions {
   observe?: (event: { outcome: string; elapsedMs: number; size: number; retained?: boolean; code?: string }) => void;
 }
 
-interface CachedImage { bytes: Uint8Array; contentType: string; hash: string }
+export interface PreparedImage { bytes: Uint8Array; contentType: string; hash: string }
+type CachedImage = PreparedImage;
+
+export class ImagePlaceholderError extends InvalidCachedImageError {
+  public constructor() { super('Known image placeholder'); this.name = 'ImagePlaceholderError'; }
+}
 
 export interface ImageRequest {
   sourceId: string;
@@ -54,6 +59,29 @@ export class ImageCacheService {
 
   public async initialize(): Promise<void> {
     await this.store.initialize();
+  }
+
+  /** Preparation only: the metadata publisher must commit bytes, identity and
+   * attribution together. No cache mutation, background fetch or invented date. */
+  public async prepareCandidate(load: ImageRequest['load'], signal: AbortSignal): Promise<PreparedImage> {
+    signal.throwIfAborted();
+    const media = await abortable(load(signal), signal);
+    if (media.status !== 200 || media.contentRange || !media.contentType?.toLowerCase().startsWith('image/')) {
+      void media.body.cancel().catch(() => undefined);
+      throw new InvalidCachedImageError('Invalid image response');
+    }
+    const bytes = await readBounded(media.body, MAX_IMAGE_BYTES, signal);
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    if (KNOWN_IMAGE_PLACEHOLDERS.has(hash)) throw new ImagePlaceholderError();
+    const contentType = await abortable(this.validate(bytes, hash), signal);
+    signal.throwIfAborted();
+    return { bytes, hash, contentType };
+  }
+
+  public async inspectObject(entry: Pick<CachedObjectEntry, 'relativePath' | 'contentHash'>): Promise<PreparedImage> {
+    const bytes = await this.store.read(entry.relativePath, entry.contentHash);
+    if (bytes.length > MAX_IMAGE_BYTES || KNOWN_IMAGE_PLACEHOLDERS.has(entry.contentHash)) throw new ImagePlaceholderError();
+    return { bytes, hash: entry.contentHash, contentType: await this.validate(bytes, entry.contentHash) };
   }
 
   public async get(input: ImageRequest): Promise<SourceMedia> {

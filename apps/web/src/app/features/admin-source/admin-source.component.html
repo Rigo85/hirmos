@@ -44,13 +44,13 @@
       </div>
       <div class="catalog-sync-card__body">
         <div>
-          <p>Vuelve a consultar la clasificación pública de todos los artistas, por ejemplo después de cambiar los proveedores de Navidrome. Una respuesta vacía nunca elimina la última lista útil.</p>
+          <p>Vuelve a consultar la clasificación pública de todos los artistas, por ejemplo después de cambiar los proveedores de metadatos. Una respuesta vacía nunca elimina la última lista útil.</p>
           @if (topSongsMessage()) {
             <p class="catalog-sync-card__feedback" [class.success-message]="topSongsMessage()!.kind === 'success'" [class.form-error]="topSongsMessage()!.kind === 'error'" role="status" aria-live="polite">{{ topSongsMessage()!.text }}</p>
           }
         </div>
         <button class="outline-button" type="button" (click)="revalidateTopSongs()" [disabled]="!source() || topSongsSubmitting()">
-          {{ topSongsSubmitting() ? 'Iniciando…' : 'Revalidar metadatos' }}
+          {{ topSongsSubmitting() ? 'Iniciando…' : 'Revalidar populares' }}
         </button>
       </div>
     </article>

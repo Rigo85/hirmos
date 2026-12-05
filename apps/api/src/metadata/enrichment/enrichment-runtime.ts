@@ -1,0 +1,59 @@
+import type {Database} from '../../db/database.js';
+import type {ObjectStore} from '../../cache/object-store.js';
+import type {ThirdPartyTelemetry} from '../../integrations/third-party-request.js';
+import {EnrichmentCoordinator} from './enrichment-coordinator.js';
+import {EnrichmentWorker} from './enrichment-worker.js';
+import {EnrichmentRefreshControl} from './enrichment-refresh-control.js';
+import {PublishedArtistReader} from './published-artist-reader.js';
+import {ListenBrainzMetadataProvider} from './listenbrainz-provider.js';
+import {ListenBrainzRelatedProvider} from './listenbrainz-related-provider.js';
+import {ListenBrainzDatabaseGate} from './listenbrainz-database-gate.js';
+import {MusicBrainzSqlGenresProvider} from './musicbrainz-sql-genres-provider.js';
+import {MusicBrainzSqlIdentityProvider} from './musicbrainz-sql-provider.js';
+import {PostgresMusicBrainzReader,type MusicBrainzSqlReader} from './musicbrainz-sql-session.js';
+import {localMusicBrainzLinks,localMusicBrainzNames} from './musicbrainz-local-links.js';
+import {WikimediaMetadataProvider,wikimediaImageHosts} from './wikimedia-provider.js';
+import {artistImageLoader} from './artist-image-loader.js';
+import type {EnrichmentScope} from './enrichment-jobs.js';
+import {MusicBrainzLinksProvider} from './musicbrainz-links-provider.js';
+import {ReviewNotificationWorker,type ReportDelivery} from './review-notifications.js';
+import {RecordingCorrespondenceService} from './recording-correspondence-service.js';
+
+/** One composition for the server and isolated preview. Provider enablement and
+ * origin policy remain durable operator configuration; construction does not
+ * enable providers, resolve identities or start work. */
+export function createEnrichmentRuntime(db:Database,store:ObjectStore,options:{
+  token:()=>string|null;telemetry?:ThirdPartyTelemetry;policyRevision?:string;scope?:EnrichmentScope;
+  observe?:(event:object)=>void;fetch?:typeof fetch;identityRetryHours?:number;
+  musicBrainzDatabaseUrl?:string;musicBrainzReader?:MusicBrainzSqlReader;
+  reportDelivery?:ReportDelivery;
+  rejectedResponse?:(event:{provider:string;diagnostic:string;row?:number;body:string})=>void;
+}){
+  const fetcher=options.fetch??fetch,telemetry=options.telemetry,revision=options.policyRevision??'metadata-en-sql-v4';
+  const sql=options.musicBrainzReader??(options.musicBrainzDatabaseUrl?new PostgresMusicBrainzReader(options.musicBrainzDatabaseUrl,options.observe):null);
+  const listenBrainzGate=new ListenBrainzDatabaseGate(db,options.observe);
+  const listenBrainzFetch:typeof fetch=(input,init)=>listenBrainzGate.fetch(fetcher,input,init);
+  const providers=[new ListenBrainzMetadataProvider(options.token,listenBrainzFetch,telemetry,process.env['NODE_ENV']==='production'?undefined:options.rejectedResponse,localMusicBrainzNames(db,sql)),
+    new ListenBrainzRelatedProvider(listenBrainzFetch,telemetry,localMusicBrainzNames(db,sql)),new MusicBrainzSqlGenresProvider(sql,localMusicBrainzLinks(db)),
+    new WikimediaMetadataProvider(fetcher,telemetry),
+    new MusicBrainzLinksProvider(fetcher,telemetry,localMusicBrainzLinks(db)),
+    new MusicBrainzSqlIdentityProvider(sql)];
+  const coordinator=new EnrichmentCoordinator(db,async(_source,id)=>{
+    const provider=providers.find(p=>p.id===id);if(!provider)throw Error('Metadata provider factory is not configured');return provider;
+  },{revision,normalizedArtistUnions:true,identityRetryHours:options.identityRetryHours,providerOrder:['musicbrainz-links','wikimedia'],identityProviders:['musicbrainz-identity'],imageProviderOrder:['musicbrainz-links','wikimedia'],popularProviderOrder:['listenbrainz'],
+    relatedProviderOrder:['listenbrainz-related'],genreRules:[{provider:'musicbrainz',baseWeight:20,voteWeight:3,maxWeight:80}]},
+  options.observe,{store,load:artistImageLoader(async()=>{throw Error('Source enrichment is not enabled by this policy');},
+    new Map([['wikimedia',wikimediaImageHosts],['musicbrainz-resolved',wikimediaImageHosts],['musicbrainz-links',wikimediaImageHosts]]),telemetry)},options.scope,
+    new RecordingCorrespondenceService(db,sql));
+  // Independent services make progress while another service waits/retries.
+  // SQL leases still prevent duplicate jobs across workers/processes.
+  const workers=[['musicbrainz-identity','musicbrainz','musicbrainz-links'],['wikimedia'],['listenbrainz','listenbrainz-related']]
+    .map(group=>new EnrichmentWorker({enqueueDue:()=>coordinator.enqueueDue(group),
+      runNext:(id,signal)=>coordinator.runNext(id,signal,group)},options.observe,0,group.includes('musicbrainz-identity')||group.includes('listenbrainz')?60000:3600000));
+  const reports=options.reportDelivery?new ReviewNotificationWorker(db,options.reportDelivery,options.observe):undefined;
+  const worker={start:()=>{workers.forEach(w=>w.start());reports?.start();},wake:()=>workers.forEach(w=>w.wake()),
+    stop:async()=>{await Promise.all([...workers.map(w=>w.stop()),reports?.stop()]);await sql?.close();}};
+  return {coordinator,reader:new PublishedArtistReader(db,store,revision),
+    refresh:new EnrichmentRefreshControl(db,options.scope,()=>worker.wake()),worker,
+    afterCatalogSync:async()=>{await coordinator.enqueueDue(providers.map(p=>p.id));worker.wake();}};
+}

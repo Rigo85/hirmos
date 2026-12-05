@@ -1,0 +1,13 @@
+import {describe,it,expect} from 'vitest';
+import {assessReleaseSequence,corroboratingTitle} from '../src/metadata/enrichment/release-correspondence.js';
+const local=Array.from({length:12},(_,i)=>({id:`local-${i}`,title:`Song ${i}`,durationMs:180000,artistConfirmed:true}));
+const remote=()=>local.map((t,i)=>({...t,id:`recording-${i}`}));
+describe('complete release correspondence evidence',()=>{
+ it('includes every local position and does not let one typo veto the other eleven',()=>{const r=remote();r[7]!.title='Different';const result=assessReleaseSequence(local,r);expect(result.pairs).toHaveLength(12);expect(result.aligned).toBe(true);expect(result.pairs.filter(p=>p.supported)).toHaveLength(11);expect(result.pairs[7]?.supported).toBe(false);});
+ it('does not accept incomplete, reordered or weakly matching sequences',()=>{expect(assessReleaseSequence(local,remote().slice(1)).aligned).toBe(false);expect(assessReleaseSequence(local,remote().reverse()).aligned).toBe(false);const r=remote();r.slice(0,4).forEach(t=>t.title='Wrong');expect(assessReleaseSequence(local,r).aligned).toBe(false);});
+ it('cannot use an unrelated credit, unknown duration or different performance',()=>{const r=remote();r[1]!.artistConfirmed=false;r[2]!.durationMs=0;r[3]!.title+=' (Live)';const result=assessReleaseSequence(local,r);expect(result.pairs.filter(p=>p.supported)).toHaveLength(9);});
+ it('requires all tracks in a short release to provide evidence',()=>{const l=local.slice(0,2),r=remote().slice(0,2);r[1]!.title='Wrong';expect(assessReleaseSequence(l,r).aligned).toBe(false);});
+ it('recognizes typography and mastering without changing the performance',()=>{expect(corroboratingTitle('Tú (Remastered)','Tu')).toBe(true);expect(corroboratingTitle('Dis Con Nec Ted','Disconnected')).toBe(true);expect(corroboratingTitle('Song (Album Version)','Song')).toBe(true);expect(corroboratingTitle('Song (Live/Remastered)','Song (live)')).toBe(true);expect(corroboratingTitle('Song (With Full Band)','Song (full band version)')).toBe(true);});
+ it('preserves live, mix, acoustic, edit and full-band distinctions including conflicting concert years',()=>{for(const qualifier of ['Live','Remix','Acoustic','Radio Edit','Full Band','Acapella','Demo','12" version'])expect(corroboratingTitle('Song',`Song (${qualifier})`)).toBe(false);expect(corroboratingTitle('Song (Live in 1984)','Song (Live in 1991)')).toBe(false);expect(corroboratingTitle('Song','Song','live 2012')).toBe(false);});
+ it('does not let release evidence alone approve missing local titles or duplicate local rows',()=>{expect(corroboratingTitle('Unknown','Song')).toBe(false);expect(()=>assessReleaseSequence([local[0]!,local[0]!],remote().slice(0,2))).toThrow('Duplicate');});
+});

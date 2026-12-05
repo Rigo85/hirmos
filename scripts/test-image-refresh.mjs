@@ -13,7 +13,7 @@ import { KNOWN_IMAGE_PLACEHOLDERS } from '../apps/api/dist/cache/image-refresh-p
 import { ObjectStore } from '../apps/api/dist/cache/object-store.js';
 
 const url = new URL(process.env.HIRMOS_TEST_DATABASE_URL ?? '');
-assert.ok(['localhost','127.0.0.1'].includes(url.hostname) && url.pathname === '/hirmos_core_test');
+assert.ok(['localhost','127.0.0.1'].includes(url.hostname) && ['/hirmos_core_test','/hirmos_metadata_test'].includes(url.pathname));
 const admin = new pg.Client({ connectionString: url.href }); await admin.connect();
 const schema = `hirmos_image_${randomUUID().replaceAll('-', '')}`;
 await admin.query(`CREATE SCHEMA ${schema}`);

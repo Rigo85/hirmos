@@ -42,6 +42,568 @@ puede usar una versión anterior; un push no implica despliegue automático.
   durable, vacíos no destructivos y revalidación administrativa en segundo
   plano.
 
+El enriquecimiento de géneros distingue los errores de Last.fm dentro de una
+respuesta HTTP 200 y los documentos incompletos de una lista vacía válida. Ante
+esos fallos conserva la evidencia histórica disponible y registra el rechazo sin
+incluir mensajes del proveedor ni credenciales. Un resultado vacío tampoco borra
+géneros previamente guardados ni renueva su fecha de validación: programa otra
+comprobación a las 12 horas. Desactivar consultas de un proveedor conserva la
+lectura de su evidencia histórica. Evidencia y caché se guardan en una transacción;
+la publicación por artista relee los datos confirmados y rechaza respuestas de
+revisiones anteriores. La migración aditiva `0026` es necesaria antes de ejecutar
+esta versión. No deben coexistir escritores de géneros de versiones anteriores
+durante su promoción. La renovación sigue siendo opcional y no bloquea biblioteca
+o reproducción.
+
+La regresión PostgreSQL de esta protección se ejecuta con `npm run test:metadata:pg`
+tras `npm run build:api`. Requiere `HIRMOS_TEST_DATABASE_URL` apuntando a una base
+local desechable llamada `hirmos_metadata_test`, con catálogo y evidencia histórica
+copiados previamente. Cada ejecución crea y elimina solo su esquema de ensayo;
+no consulta proveedores ni publica datos reales de prueba en el repositorio.
+
+La capa experimental `apps/api/src/metadata/enrichment/` define evidencia tipada
+para identidad, biografía, imagen, géneros, relacionados y populares. Incluye un
+registro de proveedores y adaptadores OpenSubsonic, ListenBrainz, MusicBrainz y
+Wikimedia. El arranque predeterminado conserva el modo anterior; la activación
+independiente es explícita. Los lectores pueden inyectarse en una composición aislada.
+OpenSubsonic consulta
+una vez por lote y conserva la fuente y variante preferida; ListenBrainz exige
+una identidad externa confirmada para la revisión actual, sin buscar por nombre.
+Ambos distinguen vacío, fallo, ambigüedad y capacidad no disponible. El registro
+limita el tiempo, respeta cancelación/Retry-After y suspende errores de acceso
+hasta cambiar la revisión de configuración. El coordinador experimental usa
+PostgreSQL como autoridad de suspensiones y trabajos entre ejecuciones y reinicios.
+
+Los rankings conservan orden y métricas originales, marcando referencias repetidas
+y créditos sin confirmar. No se suman conteos ni se da por válida una versión por
+coincidir título/duración. Procedencia y condiciones de persistencia viajan con la
+evidencia. Este módulo no sustituye proveedores mientras no se active. La publicación
+experimental de populares se describe más abajo. Pruebas de adaptadores:
+`npm test -w @hirmos/api -- test/metadata-enrichment.test.ts`.
+
+El modo independiente se conecta al servidor con `HIRMOS_METADATA_MODE=independent`;
+por defecto permanece `legacy`. Requiere migraciones hasta `0052`, PostgreSQL,
+`HIRMOS_CACHE_DIR`, `MUSICBRAINZ_DATABASE_URL` con acceso de solo lectura a la copia
+SQL de MusicBrainz y proveedores/orígenes previamente configurados. La credencial
+se toma de `LISTENBRAINZ_TOKEN_FILE`, un archivo privado fuera del repositorio y
+con acceso restringido. Activar el runtime no configura fuentes ni aprueba identidades.
+El barrido horario y el final de sincronización usan el coordinador nuevo. El botón
+**Revalidar populares** mantiene su endpoint y fuerza solo esa capacidad. Sus
+solicitudes son durables, sobreviven a reinicios y a un clic durante otra consulta,
+y respetan las esperas del proveedor. El control despierta al worker después de
+guardar la solicitud, sin esperar al barrido horario. Se desactivan los escritores antiguos de
+fichas/géneros/populares; la precarga de carátulas conserva álbumes/pistas y excluye
+imágenes de artistas. Los ensayos pueden limitar también encolado y reclamación
+a un conjunto explícito de artistas sin activar el resto del catálogo.
+
+La plantilla PM2 admite estas variables. Los reportes son opcionales y no se envían
+sin `HIRMOS_METADATA_REPORT_FILE` configurado. Un arranque desde cero de metadatos
+debe conservar cuentas, actividad, listas, letras y decisiones manuales: no equivale
+a reemplazar la base de la aplicación. La política vigente de Populares selecciona
+una copia compatible por canción, con la posición y cifra de ListenBrainz, sin
+asignar una identidad exacta al archivo por esa selección. La evidencia de la edición
+y disco locales evita usar una copia en directo con el ranking de estudio.
+
+Una ficha completa a partir de datos históricos no demuestra renovación. Las pruebas
+de adquisición desde cero deben excluir el enriquecimiento previo de los artistas
+elegidos en una base aislada, conservando biblioteca, uniones y un respaldo. Actualmente
+MusicBrainz aporta géneros nuevos, combinados con los del catálogo. Wikimedia aporta
+resúmenes biográficos en inglés y fotos con autor y
+licencia comprobables. Exige un identificador Wikidata revisado, sin búsqueda por
+nombre; valida la identidad del artículo y conserva el enlace a su revisión.
+Las fotos usan el archivo o miniatura declarados por Commons, con límites de bytes
+y dimensiones, HTTPS, hosts exactos y DNS público fijado al socket. No se aceptan
+redirecciones ni HTML del proveedor en la interfaz.
+
+ListenBrainz aporta relaciones por identidades externas revisadas y rankings de
+escuchas. Sus datos públicos se declaran CC0 conforme a la documentación de MetaBrainz;
+la configuración debe autorizar también ese origen. No implica autorización para
+persistir datos de otros servicios. Los rankings todavía necesitan correspondencias
+verificadas con las grabaciones locales: recibirlos no equivale a publicarlos.
+El piloto ya reconstruye biografía, foto, géneros y algunas relaciones sin reutilizar
+el enriquecimiento histórico, pero no demuestra cobertura de toda una biblioteca.
+Pruebas de adquisición Wikimedia/relacionados:
+`npm test -w @hirmos/api -- test/wikimedia-enrichment.test.ts`.
+
+La migración aditiva experimental `0027` y `EnrichmentRepository` separan contexto,
+configuración, evidencia positiva, último intento y selección. Conservan los datos
+útiles ante errores/vacíos, rechazan resultados tardíos y guardan suspensiones de
+acceso/Retry-After entre reinicios. El origen debe estar autorizado por configuración
+y por la evidencia; desconocido o pendiente de revisión no habilita persistencia.
+Desactivar consultas conserva el histórico. La primera selección implementada es
+biografía: inglés único, texto/atribución atómicos y versión anterior restaurable
+por 30 días. Restaurar pausa la publicación hasta reanudación explícita. El lector
+solo muestra inglés identificado por el proveedor; no adivina el idioma de textos
+heredados. Esos datos se conservan internamente. Sin inglés disponible, no muestra
+biografía; errores o vacíos conservan la última selección inglesa válida.
+
+`biography-policy.ts` centraliza adquisición, selección y lectura. No hay traducción
+automática ni excepciones por artista; el inglés no garantiza veracidad editorial.
+La tabla `0035` conserva el historial de las excepciones anteriores, que ya no
+intervienen en el refresco. El contexto de caché y revisión de composición cambian
+con la política. Prueba: `npm run test:biography-language:pg`, con
+`HIRMOS_TEST_DATABASE_URL` y `HIRMOS_BIOGRAPHY_FIXTURE` apuntando a un fixture privado
+de catálogo y respuestas reales archivadas. Usa un esquema desechable sin red.
+
+Esta persistencia está probada en esquemas desechables y en una composición aislada
+de revisión; **no se activa en el arranque normal**. La confirmación automática usa el publicador separado descrito debajo. Pruebas:
+`npm run test:enrichment:pg`, después de compilar la API y con la misma variable/base
+local de pruebas descrita arriba. Usa catálogo real previamente copiado; no accede
+a servicios externos y elimina su propio esquema al terminar.
+
+El descubrimiento experimental usa `MusicBrainzSqlIdentityProvider`, detrás del
+contrato de proveedores y con publicador de dominio separado. `artist-catalog-v4`
+consulta la copia local de MusicBrainz: nombres/alias y créditos explícitos del
+mismo nombre y canción. Un crédito descubre un candidato; no crea un alias global.
+La comparación usa el catálogo completo de la unión, sin mínimo de pistas y sin
+votar por cantidad de copias. Una pista discriminante puede bastar. Si un homónimo
+tiene la misma base de título, esa pista no decide, aunque difieran versión o
+duración. Discriminantes de identidades distintas requieren revisión. La vía de
+nombre principal/alias artístico único exige el conjunto completo de candidatos.
+No fusiona pistas, no adjudica grabaciones para Populares ni une artistas por nombre.
+
+Identidad y enlaces MusicBrainz se leen **solo por SQL**, en una transacción
+`REPEATABLE READ READ ONLY` por artista. Sin base, perfil o índices válidos queda
+un fallo técnico; no se usa HTTP como alternativa. Perfil `mb-sql-v1`, esquema,
+secuencia, funciones, índices y colación se verifican antes de consultar. Una sola
+evaluación concurrente, 45 s totales, páginas de 1.000 filas, lotes de 256 créditos
+y presupuestos de filas/evidencia evitan una comparación parcial publicada como
+completa. Los enlaces se capturan en ese mismo snapshot y se publican con MBID y
+revisión de identidad; Wikimedia obtiene/valida contenido después de cerrar SQL.
+Las rutas web resueltas de MusicBrainz quedan retiradas de la composición activa.
+
+`0043` añade revisiones de entrada por artista/unión y guarda relaciones locales.
+La identidad se reevalúa por cambios de entradas, política, snapshot/perfil o
+petición administrativa explícita, sin renovación semántica cada siete días.
+El barrido de disponibilidad de 60 s no vuelve a consultar artistas sin cambios.
+Fallos recuperables tienen hasta cinco intentos con backoff/jitter; reparar la
+base puede reactivar fallos técnicos. Una pausa del operador nunca se revoca así.
+Los intentos fallidos se cuentan aparte de las continuaciones sanas y los claims.
+Las pruebas automáticas se invalidan al cambiar sus entradas; decisiones manuales
+conservan autoridad. Resultados tardíos no publican metadata ni reportes.
+
+`0044` conserva casos y pases de revisión: nuevos, modificados, resueltos,
+reabiertos o sin cambios. Fallos técnicos se separan de ambigüedades de datos.
+La CLI administrativa exporta JSON o texto; el reproductor no cambia. Los avisos
+SMTP/Telegram son opcionales y deshabilitados sin configuración privada explícita.
+Cada entrega tiene intención durable, lease y reintentos acotados; una respuesta
+perdida después del envío queda incierta, sin prometer exactamente una entrega.
+
+`0045` registra suspensiones automáticas y mantiene su auditoría. Una comparación
+completa que ya no sostiene una identidad la suspende; errores técnicos no lo
+hacen. Un MBID diferente requiere revisión durable del operador y no se acepta
+silenciosamente en la siguiente pasada. Una confirmación nueva del mismo ID
+puede renovar la autoridad, conservando la prueba anterior. Las decisiones
+manuales siguen protegidas. Los pases bloqueados terminan como parciales con
+su causa y pueden retomarse sin producir informes idénticos en cada barrido.
+Las sugerencias por palabras en común aparecen solo en el reporte, sin intervenir
+en la decisión. Los créditos conservan posición y contexto de edición.
+
+Configuración, permisos, perfil SQL, pruebas y reportes:
+`tools/musicbrainz-sql/README.md`. Las migraciones anteriores y adaptadores HTTP
+históricos se conservan para auditoría/regresión, pero no son un fallback de identidad.
+El límite HTTP compartido de 1,5 s permanece para los adaptadores históricos;
+identidad, relaciones y géneros del modo independiente se leen por SQL local.
+
+Corrección de identidad por operador: `0041` guarda un recibo idempotente y la
+operación revoca vínculos dependientes cuando cambia el MBID. Las revisiones de
+contexto impiden publicar una respuesta tardía del artista anterior. La CLI local
+requiere `DATABASE_URL` ya configurada para una base de Hirmos; no expone HTTP:
+
+```sh
+node scripts/review-artist-identity.mjs --source SOURCE_UUID --artist ARTIST_ID --policy POLICY_REVISION
+node scripts/review-artist-identity.mjs --review /private/artist-review.json
+node scripts/review-artist-identity.mjs --review /private/artist-review.json --apply
+```
+
+La primera orden inspecciona vínculos, contexto y búsquedas; la segunda solo muestra
+la revisión propuesta. El JSON sigue `ArtistIdentityReview`: UUID de solicitud,
+fuente/artista, revisión de política, revisiones esperadas de objetivo/identidad/
+vínculo, referencia MusicBrainz de tipo artista, acción `confirm` o `revoke`,
+revisor `operator:<nombre>`, motivo y hashes de evidencia examinada. Confirmar exige
+evidencia, con `localTrackIds: []` si no usa pistas. Los hashes identifican archivos
+revisados, no prueban por sí solos que una identidad sea correcta. Repetir el mismo
+UUID/JSON reconoce el resultado anterior; un contexto cambiado exige inspección
+y una nueva revisión. No crear IDs de ejemplo ni adjudicaciones para rellenar vacíos.
+
+La planificación interna mantiene ejecutores separados por servicio y leases
+durables, sin pausas artificiales después de tareas sanas. Consultas SQL y HTTP
+mantienen controles independientes. La identidad SQL no tiene un corte global
+de 45 segundos: renueva el lease y el intento mientras progresa. Las consultas,
+conexiones, bloqueos e inactividad conservan sus controles separados; perder la
+reserva cancela el trabajo y rechaza su publicación. Una revisión de implementación
+despierta decisiones SQL estacionadas sin cambiar la versión física del snapshot.
+El actualizador del dataset MusicBrainz
+se diseña por separado: esta entrega no instala renovación diaria.
+
+Las migraciones `0046`/`0047` permiten unir artistas activos de la misma fuente
+por espacios, mayúsculas y diacríticos latinos/griegos. Conservan signos, artículos
+y las marcas que distinguen letras de otros alfabetos. La unión solo afecta a
+artistas: no cambia IDs de pistas/álbumes ni confirma un MBID.
+
+Cada grupo muestra un representante activo: primero respeta una preferencia
+manual; en grupos automáticos prioriza espacios correctos, diacríticos, uso de
+minúsculas y, para desempatar, ID estable. Si desaparece una variante, la ficha
+resuelve al miembro activo. Si desaparecen todas, deja de publicarse.
+
+Una confirmación manual mantiene su recibo y su artista de origen, independiente
+del representante. La extensión automática conserva esa autoridad y las
+selecciones de foto/biografía con sus bytes, fechas y procedencia originales.
+No conserva automáticamente selecciones de populares/géneros dependientes del
+repertorio. Una revocación o corrección posterior prevalece también al deshacer.
+Conflictos entre decisiones manuales requieren revisión; una unión manual sigue
+necesitando reevaluación de identidad.
+
+Las pausas son durables por fuente, proveedor y miembros: bloquean encolado,
+reclamación, renovación y publicación; sobreviven a cambios de representante y
+separaciones. La reanudación es explícita. Rechazar o deshacer una unión impide
+que otro productor vuelva a proponerla a través de una variante del grupo.
+Las propuestas actuales del informe llevan fecha separada del pase histórico.
+
+Si una variante de una unión automática cambia a un nombre que ya no equivale
+al de sus compañeros, el informe añade `unionReviews` con el motivo
+`normalized_name_changed`, los miembros y el recibo de auditoría. Es una revisión
+de una unión existente, distinta de una propuesta para unir artistas. No separa
+miembros automáticamente ni declara resuelto el caso solo porque la búsqueda
+externa confirme un MBID. Una corrección del nombre, una unión manual explícita
+o deshacer el recibo resuelve el aviso; los alias de una unión manual previa no
+tienen que parecerse entre sí.
+
+Herramientas administrativas, con `DATABASE_URL`, `HIRMOS_SOURCE_ID` y
+`HIRMOS_REVIEWER` en el entorno privado del operador:
+
+```sh
+node scripts/review-artist-unions.mjs list
+node scripts/review-artist-unions.mjs undo AUDIT_UUID
+node scripts/review-artist-unions.mjs reject LEFT_ARTIST_ID RIGHT_ARTIST_ID
+node scripts/review-artist-unions.mjs pause ARTIST_ID PROVIDER
+node scripts/review-artist-unions.mjs resume ARTIST_ID PROVIDER
+```
+
+`catalog:link-artists` también requiere `HIRMOS_REVIEWER`; guarda una auditoría
+reversible bajo el bloqueo de catálogo. Deshacer verifica los miembros y el nombre
+capturados: las extensiones sucesivas se revierten en orden. No restaura una
+confirmación revocada ni simula una nueva revisión humana.
+
+La reconciliación compara una huella del catálogo y decisiones antes de tomar el
+bloqueo exclusivo; recalcula candidatos solo si cambia. Las sugerencias por signos,
+artículos y erratas siguen siendo manuales. Las consultas de listado materializan
+la navegación una vez por operación, evitando recalcularla por tarjeta.
+
+Las escrituras consultan la pertenencia indexada, sin recalcular la navegación
+completa por artista. Los disparadores por sentencia revisan la actividad de las
+confirmaciones manuales solo en los grupos afectados, incluidos el grupo anterior
+y el nuevo al mover un miembro. Los cambios de fechas o las escrituras sin cambios
+no recorren todas las confirmaciones. Esta optimización mantiene las reglas de
+pausa, desaparición/regreso y prioridad de decisiones manuales.
+
+La recuperación de configuración vuelve a agendar fallos técnicos aunque el
+snapshot no cambie, conservando las pausas del operador y los bloqueos de acceso.
+Cada ejecución de identidad pertenece a un pase; los informes cerrados no se
+reescriben. Géneros espera a una identidad del mismo snapshot sin consumir
+reintentos y despierta cuando esa identidad se actualiza.
+
+Pruebas: `npm test -w @hirmos/api`; tras compilar, `test:musicbrainz-sql`,
+`test:sql-identity-coordination` y `node scripts/test-identity-discovery.mjs` usan bases desechables
+exclusivas según la guía SQL. Los ensayos reales de cobertura son independientes
+de esas pruebas de transporte/concurrencia. Resolver una identidad no garantiza
+que haya imagen, biografía o ranking disponibles.
+
+Una validación desde cero separa dos fases: primero identidad SQL y después los
+proveedores que dependen de ella. Deshabilitar proveedores no borra sus datos
+anteriores: el ensayo debe usar una copia respaldada, limpiar las proyecciones de
+metadata y comprobar el lector publicado. Conserva catálogo, cuentas, decisiones
+manuales, uniones, pausas y auditoría. La activación posterior requiere revisar
+la reserva y una muestra adicional, además de planificar explícitamente los
+proveedores reactivados antes de arrancar sus workers.
+
+Las sugerencias de diagnóstico normalizan una descripción vacía a `null`; ese
+texto opcional no invalida la evaluación del artista ni cuenta como evidencia.
+Los rechazos de esquema registran capacidad y rutas de campos, sin los valores
+rechazados, para distinguir un defecto de integración de la ausencia de datos.
+
+Regresiones adicionales en PostgreSQL desechable: `test-metadata-final-corrections.mjs`,
+`test-normalized-artist-unions.mjs`, `test-artist-group-continuity.mjs`,
+`test-artist-group-upgrade.mjs`, `test-artist-group-writecost.mjs`,
+`test-renewable-sql-coordination.mjs` y
+`test-metadata-review-corrections.mjs`, bajo `scripts/`. La prueba de renovación
+dura unos 56 segundos y comprueba exclusión, vencimiento y renovación de intentos.
+La prueba de escrituras cubre altas de 500/2.000 artistas, bajas, confirmaciones
+manuales, cambios de pertenencia y pausas masivas. Usa únicamente la base
+desechable `hirmos_crossreview` en loopback, puerto 55447 (también admite 55448
+mediante `HIRMOS_WRITE_TEST_URL`), y elimina su esquema al terminar.
+
+La migración experimental `0028` y `EnrichmentCoordinator` derivan el contexto de
+las uniones confirmadas y detectan cambios de catálogo desde los escritores SQL
+existentes. La generación de catálogo y la identidad tienen revisiones separadas:
+un cambio ajeno invalida una consulta en curso, sin convertir al artista en otra
+identidad. Un refresco de fechas sin cambio de contenido no invalida evidencia.
+Los bloqueos solo cubren transacciones SQL cortas, nunca consultas a proveedores.
+Las escrituras de catálogo se serializan; actualmente se admite una fuente activa.
+`TRUNCATE` de esas tablas se rechaza: el mantenimiento debe usar borrado transaccional
+para conservar la revisión. Esta migración requiere evaluar el coste de un escaneo
+completo antes de activarla fuera del laboratorio.
+
+Los trabajos reutilizan `background_jobs` con un tipo separado, propietario nuevo
+por ejecución, recuperación de concesiones vencidas y Retry-After durable. Evidencia,
+selección y finalización del trabajo se confirman juntas. `EnrichmentWorker` programa
+el barrido horario y procesa sin solaparse; al detenerse cancela y espera el trabajo
+en curso. No arranca al importar el módulo. Antes de activarlo deben sustituirse los
+escritores anteriores por capacidad y configurar el descubrimiento automático o
+preparar vínculos externos revisados en ese entorno.
+Las uniones nuevas siguen siendo explícitas; no hay detección automática de alias.
+Pruebas: `npm run test:enrichment-coordination:pg` usa la misma base desechable y
+catálogo real; `npm test -w @hirmos/api -- test/enrichment-worker.test.ts` valida
+el ciclo de arranque/parada. Ninguna de estas pruebas consulta proveedores externos.
+
+La migración experimental `0029` y `ArtistIdentityRepository` registran vínculos
+externos revisados por namespace, con motivo, responsable, evidencia identificada por
+hash e historial. La operación administrativa interna usa revisiones e idempotencia;
+no existe una ruta pública que permita confirmar una identidad enviada por el cliente.
+El contexto del coordinador carga esas confirmaciones para los adaptadores. No toma
+una sugerencia del proveedor o el MBID crudo del catálogo como aprobación; aplica
+la política de búsqueda del publicador de dominio.
+La misma referencia externa no puede fusionar silenciosamente artistas locales distintos.
+
+El adaptador optativo `MusicBrainzSqlIdentityProvider` descubre candidatos y entrega
+evidencia al publicador de identidades. Se aplica `artist-catalog-v4`, descrita
+arriba: selección por nombre completo o corroboración local, sin mínimo de pistas. Wikidata requiere ID
+recíproco. Los casos incompletos/ambiguos quedan pendientes y las decisiones
+manuales no se sobrescriben. Reutiliza PostgreSQL, historial y jobs; habilitación
+por proveedor explícita, sin arranque al importar. La revisión global sigue
+protegiendo las consultas en curso.
+
+Cambios de identidad, miembros o preferencia dejan el vínculo pendiente de revisión;
+volver al valor anterior no lo reactiva. Cambiar fechas de observación o actualizar
+la biografía no exige nueva confirmación. Ampliar evidencia o añadir una referencia
+compatible conserva valores y fechas de éxito; revocar o reemplazar la identidad
+invalida consultas anteriores. Confirmar un artista no confirma versiones de pistas
+ni concede permiso de persistencia a los proveedores. Pruebas: `npm run test:artist-identities:pg`,
+con la base desechable y `HIRMOS_IDENTITY_FIXTURE` apuntando a un archivo privado
+de identidades revisadas y respuestas guardadas. No incluye datos privados en Git
+ni modifica el catálogo original. Los lectores pueden inyectarse en el entorno de desarrollo; el arranque normal no activa los publicadores nuevos.
+
+La migración experimental `0030` reutiliza la proyección existente de populares.
+El resolver acepta referencias locales válidas o identificadores de grabación con
+identidad, crédito, título y duración corroborados. Examina todos los miembros de
+las uniones confirmadas. La vía exacta conserva sus pruebas de grabación; la selección por canción descrita
+abajo admite correspondencia sin asignar un MBID al archivo. Referencias repetidas
+contradictorias requieren revisión y nunca se suman métricas. No confirma equivalencias entre artistas por colaboraciones.
+
+Las uniones son de artistas. Cada pista conserva su ID y su álbum, incluidos los
+recopilatorios; una referencia externa compartida no fusiona pistas. La selección
+Populares puede elegir una aparición sin cambiar el catálogo ni otros datos del
+usuario. Los ensayos con pocos artistas deben incluir
+toda su discografía local y registrar también los casos sin correspondencia.
+
+La migración experimental `0032` registra correspondencias revisadas sin cambiar
+el catálogo de la fuente. Cada prueba queda ligada a la identidad artística y a
+una huella de los datos locales; revocar la prueba o modificar esos datos invalida
+su uso. El publicador puede aprovechar entradas confirmadas de un ranking parcial,
+siempre que no pierda populares previos válidos por correspondencias irresueltas.
+
+La composición SQL incorpora una etapa automática antes de consultar Populares:
+`artist-recording-consensus-v6` busca todas las pistas locales en el repertorio
+acreditado del artista, sin limitar la búsqueda al álbum, recopilatorio, single,
+disco o posición. Una sola pista también se evalúa. Título/versiones, créditos y
+duración tienen que respaldar un único ID de grabación, o alternativas con un
+ISRC común a todas y sin evidencia de obras contradictorias. Las ambigüedades de identidad quedan
+explícitas y el ranking no las convierte en un MBID confirmado del archivo. Una edición externa puede aportar datos
+de esa grabación aunque no exista localmente. Si se corrobora la edición propia,
+sus pistas y duraciones prevalecen sobre las de otros discos. Una pista de un
+álbum en directo no necesita repetir «live» en su título. Homónimos de álbum,
+ediciones mixtas o datos contradictorios quedan desconocidos y no añaden un veto.
+La clasificación usa relaciones SQL, no palabras dentro de nombres como «Alive».
+Las etiquetas estructuradas de álbum como `Album (CD4 - Live in London)` se
+contrastan con el álbum base, número y título del disco en MusicBrainz, además
+de título, posición y duración de la pista. El nombre del concierto no se borra
+para conseguir una coincidencia. Si el tag del archivo dice otro disco, la
+evidencia unánime queda como `version_only/disc_number_conflict`: impide elegir
+una interpretación incompatible en Populares, pero no asigna un MBID ni cambia
+etiquetas. Una selección por canción sí puede usar el directo documentado con
+su propia posición y cifra. Los vínculos automáticos anteriores se reevalúan;
+las decisiones manuales permanecen. Los discos sin evidencia suficiente siguen
+sin clasificarse por el nombre solamente.
+`0048` conserva documento SQL,
+snapshot, política y hash; los recibos distinguen automatismo de revisión humana.
+Las decisiones manuales prevalecen. Aplicación atómica con reserva renovable y
+validación de catálogo, sin modificar pistas ni sus IDs. Pruebas en
+`apps/api/test/recording-correspondence-policy.test.ts`; el ensayo PostgreSQL
+requiere una copia aislada y nunca debe apuntar a producción.
+
+La limpieza adicional de títulos solo sirve para buscar: número de pista corroborado,
+prefijo del artista, anotaciones de edición delimitadas, transliteración alemana e
+invitados acreditados. No edita etiquetas ni corrige erratas por semejanza. El cálculo
+se hace fuera de la transacción SQL y su selección de evidencia no depende del orden
+de claves JSON. `0051` conserva las alternativas ISRC en la misma revisión: su
+revocación invalida todas, sin fusionar pistas ni sumar popularidad.
+
+La selección `popular-library-song-v4` recorre primero el ranking y busca cada canción
+entre todas las pistas del artista confirmado, sin exigir el mismo álbum ni una
+identidad de máster única. Compara título, versión, crédito y duración; no sustituye
+un directo, remix o demo por la versión de estudio ni inventa duraciones. Conserva
+posición y cifra de la entrada elegida y una copia local estable. Esta selección
+no escribe correspondencias de grabación ni fusiona archivos. Su prueba separada
+conserva candidato, huella local, revisión artística y documento SQL; la lectura
+invalida cambios, revocaciones y evidencia perdida. Las etiquetas «ft.», «feat.» y
+«featuring» se limpian solo si todos los invitados están acreditados. Los nombres
+de esos créditos se obtienen por ID exacto de la misma instantánea SQL.
+
+Las versiones explícitas en comentarios largos también deben corroborarse:
+directos con fecha/lugar, idioma, remix, demo, regrabación, instrumental y karaoke.
+Una edición SQL de esa grabación puede corroborar su álbum local; no se exige
+igualdad de álbum para las canciones ordinarias. La selección añade hasta 1 s por
+duraciones locales en segundos enteros, sin cambiar la tolerancia de identidad
+exacta. Plega diacríticos y limpia solo notas neutras de banda sonora. Una cita
+parcial junto a la obra completa no equivale a un popurrí; los medleys explícitos
+siguen excluidos. Cada selección guarda y revalida también su prueba de versión.
+Una reselección explícita puede reutilizar el ranking vigente de la misma identidad
+y configuración; no renueva su fecha ni su caducidad y conserva las guardas de
+publicación.
+
+La versión local se comprueba en ambos caminos, incluso ante vínculos exactos
+anteriores. Los títulos de edición ligados a la grabación del ranking permiten
+recuperar variantes documentadas sin borrar calificadores globalmente. Entre
+copias compatibles se prefiere evidencia específica de edición local, luego la
+copia anterior y un desempate estable. No exige el álbum original ni un disco
+completo. Un directo documentado en otra edición del mismo grupo puede aportar
+evidencia de versión aunque el comentario de la grabación esté vacío; no asigna
+por ello una identidad exacta al archivo. Las lecturas y restauraciones contrastan también la evidencia actual:
+una prueba antigua no puede ocultar una contradicción posterior. Las pruebas
+focales están en `apps/api/test/local-edition-evidence.test.ts`.
+
+`0050` registra diagnósticos de validación sin guardar cuerpos en telemetría.
+`0052` coordina el HTTP de ListenBrainz API y Labs entre procesos mediante PostgreSQL:
+al menos 1,5 s entre llamadas, incluidos reintentos. Los límites anunciados por
+`Retry-After` y `X-RateLimit-*` pueden aumentar la espera. La cola interna no sustituye
+este control y la búsqueda SQL local no espera por él.
+ListenBrainz Populares admite una sola recomprobación diferida de 15–30 minutos
+para JSON/esquema inválido; la marca sobrevive reinicios. Los demás fallos no reciben
+esta excepción. Relacionados distingue JSON, esquema, referencia y orden en su diagnóstico. Una redirección de biografía hacia otra entidad o una imagen sin
+formato admitido quedan como no resueltas, conservan los positivos anteriores y se
+revisan a 30 días. Las miniaturas se validan por su propio formato y por sus bytes.
+
+La migración experimental `0033` amplía esas revisiones con una referencia genérica
+de canción, evidencia de pertenencia al álbum original y etiqueta de versión.
+Populares muestra una sola aparición mediante obra acreditada o una clave de
+selección por título dentro del artista; esta última no declara identidad de obra. Elige la grabación
+disponible mejor situada y conserva su cifra, sin sumar versiones. Entre copias
+mantiene la anterior válida, luego prioriza el álbum original documentado y por
+último un ID estable. El límite de 50 se aplica después de agrupar; la cola contiene
+exactamente la selección visible. Una etiqueta opcional identifica versiones sin
+alterar el título del catálogo. No cambia favoritos, actividad, playlists ni descargas.
+Revocar la prueba o cambiar identidad/huella invalida su uso; añadir evidencia
+compatible a una confirmación ininterrumpida conserva la selección previa.
+El adaptador ListenBrainz conserva la mejor posición y su propio conteo cuando
+varias filas redirigidas tienen el mismo ID y metadatos idénticos. Registra las
+posiciones y cifras originales como auditoría; no suma escuchas ni usuarios.
+Referencias contradictorias y relaciones de canción ambiguas siguen pendientes.
+La migración `0034` permite corroborar duración con la edición revisada, en lugar
+de rechazarla por la duración genérica de la grabación. Exige release/hash,
+disco/posición local y duración compatibles, además de identidad, huella y revisión.
+No amplía tolerancias ni convierte un ID sin evidencia en una correspondencia.
+
+`PopularRepository` conserva IDs, posiciones, contexto y atribución, con publicación
+atómica y reversión durante 30 días que pausa futuras sustituciones. Vacíos, errores,
+evidencia vencida y rankings sin pistas disponibles conservan la selección anterior.
+Una reducción por debajo del 25 % de una lista de al menos diez pistas exige dos
+observaciones distintas con el mismo contexto. Una repetición de la publicación no
+cuenta como segunda consulta. El coordinador solo activa este publicador mediante
+`popularProviderOrder`; debe retirarse el escritor anterior antes de activarlo.
+El orden de proveedores de populares es independiente del de biografías.
+
+Pruebas: `npm run test:popular-enrichment:pg`, tras compilar la API, con la misma base
+local desechable y `HIRMOS_POPULAR_FIXTURE` apuntando a respuestas privadas archivadas,
+identidades revisadas y tamaños esperados del corpus. Usa datos reales y fallos/políticas
+controlados, sin red. Los datos históricos no se convierten en evidencia recién validada.
+Ni este ensayo ni una identidad confirmada autorizan la persistencia de un proveedor;
+la política de origen sigue siendo una comprobación independiente.
+
+`RelatedRepository` publica hasta 50 artistas relacionados que ya existen en la
+biblioteca. Resuelve IDs locales y vínculos externos revisados, aplica las uniones
+confirmadas y descarta autorreferencias, duplicados y coincidencias solo por nombre.
+No crea artistas por una recomendación. Un vínculo revocado o un artista retirado
+dejan de ser navegables, conservando evidencia. La opción `relatedProviderOrder`
+habilita la publicación en el coordinador, con respaldo, CAS y pausa al restaurar.
+
+`GenreRepository` conserva la evidencia histórica, incluso de proveedores cuyas
+consultas se apagaron. Combina los álbumes de los miembros confirmados y evita
+contar dos veces el mismo proveedor/género. Los pesos externos se calibran mediante
+`genreRules`, sin marcas fijas en el resolver. Solo los géneros presentes en álbumes
+locales vigentes son enlaces; los demás son contexto. Publica selección, atribución
+y `resolved_entity_tags` en una transacción. Una identidad corregida no hereda
+etiquetas externas de la identidad anterior. La restauración también restaura la
+proyección y pausa nuevas sustituciones.
+
+El adaptador MusicBrainz del modo independiente lee géneros por SQL local,
+con MBID confirmado y la misma generación usada para la identidad. Cruza
+`artist_tag`/`tag` con la lista `genre`: una etiqueta libre no es necesariamente
+un género. Conserva votos positivos y atribución, y distingue ausencia de un
+fallo técnico o cambio de snapshot. No hay fallback HTTP. La PWA presenta
+atribución por campo; Android sigue pendiente.
+
+Pruebas: `npm run test:related-enrichment:pg` y `npm run test:genre-enrichment:pg`,
+tras compilar la API. Usan la base local desechable descrita arriba y
+`HIRMOS_RELATED_FIXTURE`, un archivo privado de catálogo/respuestas archivadas e
+identidades revisadas; no hacen peticiones externas. Conservan las tablas de
+evidencia legadas y prueban fallos, concurrencia y reversión. Los CHECK de las
+tablas antiguas siguen presentes hasta retirar sus escritores; los proveedores
+nuevos usan el registro extensible. Estos publicadores siguen siendo optativos; los lectores ya pueden usarse desde la PWA dev. Android no cambia.
+
+Las imágenes de artista tienen publicación experimental en `ArtistImageRepository`
+y migración `0031`. Una referencia opaca por fuente/artista conserva su identidad al
+cambiar de proveedor. Se reutilizan objetos SHA-256, validación de `ImageCacheService`,
+CAS y limpieza existentes. Una sola copia de los bytes originales, sin conversión,
+sirve los tamaños de presentación; la variante interna `640` no promete resolución.
+Adoptar una foto histórica no copia el archivo ni inventa una fecha de validación.
+
+La descarga y decodificación ocurren antes de publicar. Referencia de caché,
+selección, procedencia y trabajo se confirman juntos. Una imagen inválida, un
+placeholder conocido, una respuesta tardía o un error conservan la selección.
+Restaurar recupera también su atribución; la reversión manual pausa futuras
+publicaciones y rechaza el hash sustituido durante 30 días. La foto canónica de
+un artista activo y su respaldo vigente están protegidos de la expulsión por cuota.
+Corregir una identidad y después revertirla no reactiva una selección invalidada
+por ese cambio observado: necesita evidencia nueva. El histórico no se borra.
+
+El transporte externo requiere HTTPS y hosts exactos configurados en servidor,
+sin credenciales ni redirecciones. Verifica DNS y fija una dirección pública en el
+socket, con límites de tiempo y tamaño; rechaza direcciones privadas/reservadas.
+Este transporte solo admite IPv4 por ahora. Las imágenes de la fuente musical
+siguen usando el adaptador autorizado. El namespace interno nunca se envía a él.
+El lector nuevo es local; no pasa por la renovación automática antigua, que no
+coordina la atribución. `PublishedArtistReader` y la ruta autenticada `/api/library/artists/:reference/image`
+lo conectan a la PWA cuando se inyecta el lector en `MusicSourceService`. La URL
+usa la referencia de artista de Hirmos y resuelve internamente el UUID de la foto.
+Devuelve un ETag privado ligado a la cuenta; un 404 local y un fallo de lectura
+son resultados distintos y no se cachean como una imagen válida.
+
+La ficha combina el catálogo y selecciones compatibles sin llamadas a proveedores.
+Los accesos de una unión confirmada conservan todos sus álbumes y pistas. Una
+selección invalidada no puede reaparecer mediante el histórico. Los créditos por
+campo incluyen nombre, URL, licencia e indicación de información conservada;
+la actualización asíncrona de géneros actualiza también sus créditos.
+
+El arranque normal sigue usando el flujo previo. Para probar los lectores se debe
+componer un proceso exclusivo, con su propia base migrada y sin los workers de
+enriquecimiento anteriores. La inyección del lector rechaza sus warmers legados.
+La prueba `npm run test:published-artists:pg` usa `HIRMOS_TEST_DATABASE_URL`,
+`HIRMOS_RELATED_FIXTURE` y `HIRMOS_IMAGE_BASE` sobre el mismo laboratorio desechable:
+recorre el catálogo real, verifica autenticación/ETag/uniones y no consulta proveedores.
+Preservar datos históricos no acredita renovación ni habilita un proveedor nuevo.
+La migración `0031` debe aplicarse antes de arrancar esta versión de caché.
+
+Prueba: `npm run test:artist-images:pg`, tras compilar la API, con la misma base
+local desechable y `HIRMOS_RELATED_FIXTURE`. Requiere `HIRMOS_IMAGE_BASE` para leer
+los objetos reales, `HIRMOS_IMAGE_TEST_ROOT` como carpeta temporal vacía cuyo nombre
+empiece por `hirmos-image-test-`, y `HIRMOS_IMAGE_CANDIDATE` con otra imagen real del
+mismo artista de la unión evaluada. Solo escribe en esa carpeta y su esquema
+temporal. La política del ensayo es controlada; no autoriza proveedores ni certifica
+cobertura. El comando limita el heap de Node a 384 MiB; las comprobaciones evitan
+incluir streams o bytes completos en mensajes de error. Las regresiones anteriores
+`test:images:pg` y `test:cache:pg` admiten también `hirmos_metadata_test` y siguen
+aisladas en esquemas propios.
+
 La búsqueda de letras mantiene el orden AMLL → LRCLIB → OpenSubsonic.
 LRCLIB intenta los metadatos originales, una limpieza conservadora de etiquetas
 editoriales del álbum y finalmente búsqueda por artista/título. Valida identidad,
