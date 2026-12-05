@@ -4,6 +4,7 @@ import type {Database} from '../../db/database.js';
 import type {ArtistContext,ExternalReference,SongReference} from './contracts.js';
 import {catalogTransaction,prepareArtist,transactionDatabase} from './catalog-context.js';
 import {compatibleDuration,type EditionDuration} from './edition-duration.js';
+import {manualLinks} from './manual-identity.js';
 
 const text=z.string().trim().min(1).max(4000).regex(/^[^\x00-\x1f\x7f]+$/),id=text.max(500);
 const revision=z.string().regex(/^[1-9][0-9]{0,18}$/),digest=z.string().regex(/^[a-f0-9]{64}$/);
@@ -73,8 +74,13 @@ export class RecordingIdentityRepository {
       if(v.recordingEquivalence?.references.some(r=>r.editionDuration&&!compatibleDuration(t.duration_ms,r.editionDuration.durationMs)))throw new RecordingIdentityConflict();
       if(v.action==='confirm'&&v.editionDuration&&(!compatibleDuration(t.duration_ms,v.editionDuration.durationMs)
         ||v.editionDuration.correspondence!=='recording'&&((t.disc_number??1)!==v.editionDuration.disc||t.track_number!==v.editionDuration.position)))throw new RecordingIdentityConflict();
-      const artist=(await tx.query<{review_id:string}>(`SELECT review_id FROM metadata_artist_identity_links
-        WHERE source_id=$1 AND remote_artist_id=$2 AND namespace=$3 AND state='confirmed' AND local_identity_revision=$4`,
+      // A surviving manual grant authorizes the current group even when its
+      // original identity revision or representative has changed. Use the exact
+      // receipt already admitted by prepareArtist, never a name or MBID alone.
+      const projected=await currentManualLinks(tx,p.context);
+      const artist=projected.find(l=>l.namespace===v.reference.namespace)??
+        (await tx.query<{review_id:string}>(`SELECT review_id FROM metadata_artist_identity_links
+        WHERE source_id=$1 AND remote_artist_id=$2 AND namespace=$3 AND state='confirmed' AND effective_active AND local_identity_revision=$4`,
       [v.sourceId,p.artistId,v.reference.namespace,p.context.identityRevision])).rows[0];
       if(!artist)throw new RecordingIdentityConflict();
       const keys=[v.sourceId,v.trackId,v.reference.namespace];
@@ -105,14 +111,16 @@ export class RecordingIdentityRepository {
  */
 export async function reviewedRecordingReferences(tx:Pick<Database,'query'>,context:ArtistContext,tracks:readonly RecordingCatalogRow[]):Promise<ReviewedReference[]>{
   if(!tracks.length)return [];
+  const manualReceipts=(await currentManualLinks(tx,context)).map(l=>l.review_id);
   const rows=(await tx.query<{remote_track_id:string;namespace:string;external_id:string;review_id:string;track_fingerprint:string;artist_review_id:string;
     song_reference:SongReference|null;original_album:boolean;version_label:string|null;edition_duration:EditionDuration|null;recording_equivalence:z.infer<typeof equivalenceSchema>|null}>(`
     SELECT l.remote_track_id,l.namespace,r.external_id,l.review_id,r.track_fingerprint,r.artist_review_id,r.song_reference,r.original_album,r.version_label,r.edition_duration,r.recording_equivalence
       FROM metadata_recording_identity_links l JOIN metadata_recording_identity_reviews r ON r.request_id=l.review_id
-      JOIN metadata_artist_identity_links a ON a.source_id=r.source_id AND a.remote_artist_id=r.remote_artist_id
-        AND a.namespace=r.namespace AND a.review_id=r.artist_review_id AND a.state='confirmed'
+      JOIN metadata_artist_identity_links a ON a.source_id=r.source_id
+        AND a.namespace=r.namespace AND a.review_id=r.artist_review_id AND a.state='confirmed' AND a.effective_active
      WHERE l.source_id=$1 AND l.remote_track_id=ANY($2::text[]) AND l.state='confirmed'
-       AND a.local_identity_revision=$3`,[context.sourceId,tracks.map(t=>t.remote_track_id),context.identityRevision])).rows;
+       AND ((a.remote_artist_id=r.remote_artist_id AND a.local_identity_revision=$3) OR a.review_id=ANY($4::uuid[]))`,
+    [context.sourceId,tracks.map(t=>t.remote_track_id),context.identityRevision,manualReceipts])).rows;
   const inventory=new Map(tracks.map(t=>[t.remote_track_id,t]));
   return rows.flatMap(r=>{
     const track=inventory.get(r.remote_track_id);
@@ -124,4 +132,11 @@ export async function reviewedRecordingReferences(tx:Pick<Database,'query'>,cont
     return [{trackId:r.remote_track_id,reference:{namespace:r.namespace,kind:'recording' as const,id:r.external_id},
       reviewId:r.review_id,fingerprint:r.track_fingerprint,songReference:r.song_reference,originalAlbum:r.original_album,versionLabel:r.version_label,editionDuration:r.edition_duration}];
   });
+}
+
+async function currentManualLinks(tx:Pick<Database,'query'>,context:ArtistContext){
+  const identities=context.confirmedIdentities.filter(i=>i.authority==='manual');
+  if(!identities.length)return [];
+  return (await manualLinks(tx,context.sourceId,context.memberIds)).filter(l=>identities.some(i=>
+    i.reference.namespace===l.namespace&&i.reference.id===l.external_id&&i.evidenceIds.includes(`review:${l.review_id}`)));
 }
