@@ -72,6 +72,15 @@ describe('MusicSourceService favorites', () => {
       [references[1], true],
     ]);
   });
+  it('lists every local appearance across confirmed artist variants, with user favorites and pagination',async()=>{
+    const catalog={isReady:vi.fn(async()=>true),artistIdentity:vi.fn(async()=>({preferredId:'a',memberIds:['a','alias']})),artistTracks:vi.fn(async()=>[track('one'),track('two')])};
+    const favorites={matchingTrackKeys:vi.fn(async()=>new Set([trackKey(sourceId,'one')]))};
+    const service=createService({} as MusicSourceAdapter,favorites as unknown as FavoriteRepository,catalog as unknown as CatalogRepository);
+    const result=await service.artistTracks('user-a',encodeTrackReference(sourceId,'alias'),1);
+    expect(catalog.artistTracks).toHaveBeenCalledWith(sourceId,['a','alias'],2,0);expect(result.nextCursor).toBe('1');expect(result.tracks[0]).toMatchObject({favorite:true,id:encodeTrackReference(sourceId,'one')});
+    await expect(service.artistTracks('user-a',encodeTrackReference('22222222-2222-4222-8222-222222222222','a'),1)).rejects.toThrow();
+  });
+
 });
 
 const sourceId = '11111111-1111-4111-8111-111111111111';

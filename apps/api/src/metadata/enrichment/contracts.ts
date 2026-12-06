@@ -131,7 +131,8 @@ export interface PopularRanking {
 }
 export interface MetadataValues {
   identity: readonly IdentityCandidate[];
-  biography: { text: string; language: string | null; url: string | null };
+  biography: { text: string; language: string | null; url: string | null;
+    translation?:import('./biography-translation.js').BiographyTranslationInfo };
   image: { locator: ImageLocator; alternatives?:readonly {locator:ImageLocator;provenance:Provenance}[] };
   genres: readonly { name: string; score: number | null }[];
   related: readonly { reference: ExternalReference | LocalReference; name: string }[];
@@ -150,6 +151,8 @@ export type MetadataObservation = {
   [K in MetadataCapability]: { capability: K; result: MetadataOutcome<MetadataValues[K]> }
 }[MetadataCapability];
 export interface MetadataProvider {
+  /** Bounded network budget for a multi-step provider; never a client setting. */
+  requestBudgetMs?:number;
   /** Only local SQL may run without a whole-artist deadline. */
   execution?: 'local-sql';
   implementationRevision?: string;

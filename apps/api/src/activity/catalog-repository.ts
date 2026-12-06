@@ -343,15 +343,24 @@ export class CatalogRepository {
     };
   }
 
-  public async listArtists(sourceId: string, limit: number, offset: number): Promise<SourceArtist[]> {
+  public async listArtists(sourceId: string, limit: number, offset: number, withAlbums = false): Promise<SourceArtist[]> {
     const result = await this.db.query<ArtistRow>(
       `WITH ${artistCardsSql()}
        SELECT remote_artist_id, name, cover_art_id, album_count, musicbrainz_artist_id
-         FROM artist_cards
+         FROM artist_cards WHERE (NOT $4::boolean OR album_count > 0)
         ORDER BY lower(name), remote_artist_id LIMIT $2 OFFSET $3`,
-      [sourceId, limit, offset],
+      [sourceId, limit, offset, withAlbums],
     );
     return result.rows.map(mapArtistRow);
+  }
+
+  public async countAlbumArtists(sourceId:string):Promise<number>{
+    return Number((await this.db.query<{n:string}>(`WITH ${artistCardsSql()} SELECT count(*)::text n FROM artist_cards WHERE album_count>0`,[sourceId])).rows[0]?.n??0);
+  }
+  public async artistTracks(sourceId:string,memberIds:string[],limit:number,offset:number):Promise<SourceTrack[]>{
+    const result=await this.db.query<TrackRow>(`${trackSelect()} WHERE source_id=$1 AND remote_artist_id=ANY($2::text[]) AND missing_since IS NULL
+      ORDER BY lower(title),remote_track_id LIMIT $3 OFFSET $4`,[sourceId,memberIds,limit,offset]);
+    return result.rows.map(mapTrackRow);
   }
 
   public async listAlbums(

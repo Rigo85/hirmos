@@ -9,8 +9,26 @@
           <div class="artist-popular"><div class="section-heading"><h2>Canciones populares</h2>@if (item.topTracks.length > 5) { <span class="popular-tracks-count">{{ item.topTracks.length }} canciones</span> }</div><ol id="artist-popular-tracks" class="track-results artist-top-tracks" aria-label="Canciones populares del artista">@for (track of item.topTracks; track track.id; let index = $index) { <li appTrackRow [track]="track" [position]="index + 1" (playTrack)="play(track)"></li> }</ol></div>
         }
         @if (item.biography) {
-          <aside class="artist-biography"><p class="eyebrow">ACERCA DE</p><h2>{{ item.name }}</h2><p>{{ item.biography }}</p>@if (item.externalUrl) { <a [href]="item.externalUrl" target="_blank" rel="noopener noreferrer">Más información <span aria-hidden="true">↗</span></a> }</aside>
+          <aside class="artist-biography"><p class="eyebrow">ACERCA DE</p><h2>{{ item.name }}</h2><p [attr.lang]="item.biographyTranslation ? 'en-x-mtfrom-' + item.biographyTranslation.sourceLanguage : 'en'">{{ item.biography }}</p>
+            @if (item.biographyTranslation; as translation) {
+              <div class="biography-translation"><span>Traducción automática del {{ languageName(translation.sourceLanguage) }}</span>
+                <a [href]="translation.providerUrl" target="_blank" rel="noopener noreferrer" [attr.aria-label]="'Traducido con ' + translation.providerName">
+                  @if (translation.provider === 'google-translate') { <img src="/attribution/google-translate.png" width="176" height="16" alt="Powered by Google Translate"> }
+                  @else { {{ translation.providerName }} }
+                </a>
+              </div>
+            }
+            @if (item.externalUrl) { <a [href]="item.externalUrl" target="_blank" rel="noopener noreferrer">{{ item.biographyTranslation ? 'Ver original' : 'Más información' }} <span aria-hidden="true">↗</span></a> }
+          </aside>
         }
+      </section>
+    }
+    @if (libraryTracks().length || tracksLoading() || tracksError()) {
+      <section class="music-section"><div class="section-heading"><h2>Canciones en tu biblioteca</h2></div>
+        <ol class="track-results artist-library-tracks" aria-label="Canciones del artista en tu biblioteca" tabindex="0">@for (track of libraryTracks(); track track.id; let index=$index) { <li appTrackRow [track]="track" [position]="index+1" [showCover]="true" (playTrack)="playLibraryTrack(track)"></li> }</ol>
+        @if (tracksLoading()) { <p class="muted" role="status">Cargando canciones…</p> }
+        @if (tracksError()) { <p class="form-error" role="alert">{{ tracksError() }}</p><button class="outline-button" (click)="loadTracks(tracksCursor() ?? undefined)">Reintentar</button> }
+        @if (tracksCursor() && !tracksLoading() && !tracksError()) { <div class="load-more"><button class="outline-button" (click)="loadTracks(tracksCursor()!)">Cargar más canciones</button></div> }
       </section>
     }
     <section class="music-section"><div class="section-heading"><h2>Discografía</h2></div><div class="album-grid album-grid--five artist-discography">@for (album of item.albums; track album.id) { <a class="album-card" [routerLink]="['/albums', album.id]"><div class="cover">@if (album.coverUrl) { <img [appLazyCover]="album.coverUrl" [coverSize]="320" alt=""> } @else { <span>{{ album.name.slice(0, 2).toUpperCase() }}</span> }</div><strong>{{ album.name }}</strong><small>{{ album.year || 'Año desconocido' }}</small></a> } @empty { <p class="muted">No hay álbumes atribuidos a este artista en tu biblioteca.</p> }</div></section>

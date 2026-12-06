@@ -120,7 +120,9 @@ export class EnrichmentCoordinator {
       const localSql=provider.execution==='local-sql';
       const onChange=identityEnabled&&provider.identitySchedule==='on-change';
       const catalog=identityEnabled?await identityCatalog(this.db,prepared):undefined;
-      const deadlineAt=localSql?Infinity:Math.min(Date.now()+(identityEnabled?45000:configuration.capabilities.includes('image')?30000:8000),job.deadlineAt-2500);
+      const networkBudget=provider.requestBudgetMs??(identityEnabled?45000:configuration.capabilities.includes('image')?30000:8000);
+      if(!Number.isSafeInteger(networkBudget)||networkBudget<1||networkBudget>45000)throw Error('Invalid metadata provider budget');
+      const deadlineAt=localSql?Infinity:Math.min(Date.now()+networkBudget,job.deadlineAt-2500);
       const workSignal=AbortSignal.any([...(signal?[signal]:[]),...(localSql?[]:[AbortSignal.timeout(Math.max(1,deadlineAt-Date.now()))])]);
       let hasPending=false;
       tickets=await this.owned(prepared,job,async tx=>{

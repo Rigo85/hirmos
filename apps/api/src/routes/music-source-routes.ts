@@ -294,9 +294,9 @@ export async function registerMusicSourceRoutes(
     const denied = requireAuthentication(request, reply);
     if (denied) return denied;
     if (!service) return notConfigured(request, reply);
-    const query = request.query as { limit?: string; cursor?: string };
+    const query = request.query as { limit?: string; cursor?: string; withAlbums?: string };
     return libraryResponse(request, reply, () =>
-      service.artists(parseLimit(query.limit), query.cursor));
+      service.artists(parseLimit(query.limit), query.cursor, query.withAlbums === 'true'));
   });
 
   app.get('/api/library/tracks', async (request, reply) => {
@@ -397,6 +397,14 @@ export async function registerMusicSourceRoutes(
     return libraryResponse(request, reply, () => service.artist(
       request.authSession!.response.user.id, reference,
     ));
+  });
+
+  app.get('/api/library/artists/:reference/tracks', async (request, reply) => {
+    const denied = requireAuthentication(request, reply); if (denied) return denied;
+    if (!service) return notConfigured(request, reply);
+    const {reference}=request.params as {reference:string};
+    const query=request.query as {limit?:string;cursor?:string};
+    return libraryResponse(request,reply,()=>service.artistTracks(request.authSession!.response.user.id,reference,parseLimit(query.limit),query.cursor));
   });
 
   app.get('/api/library/artists/:reference/genres', async (request, reply) => {

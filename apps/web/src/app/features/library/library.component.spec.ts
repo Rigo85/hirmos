@@ -70,6 +70,16 @@ describe('LibraryComponent', () => {
       expect(navigate).toHaveBeenCalledOnce();expect(router.serializeUrl(navigate.mock.calls[0][0] as never)).toBe(path);
     }
   });
+  it('filters before pagination and shows the filtered count from the server',async()=>{
+    TestBed.overrideProvider(ActivatedRoute,{useValue:{queryParamMap:of(convertToParamMap({view:'artists',withAlbums:'true'}))}});
+    const fixture=TestBed.createComponent(LibraryComponent);fixture.detectChanges();const http=TestBed.inject(HttpTestingController);
+    http.expectOne('/api/library/stats').flush({artists:480,ready:true});
+    http.expectOne(r=>r.url==='/api/library/artists'&&r.params.get('withAlbums')==='true').flush({artists:[],nextCursor:'100',total:103});
+    await fixture.whenStable();fixture.detectChanges();expect(fixture.nativeElement.querySelector('input[type=checkbox]').checked).toBe(true);
+    expect(fixture.nativeElement.querySelector('.load-more').textContent).toContain('0 de 103');
+    fixture.nativeElement.querySelector('.load-more button').click();http.expectOne(r=>r.url==='/api/library/artists'&&r.params.get('withAlbums')==='true'&&r.params.get('cursor')==='100').flush({artists:[],nextCursor:null});await fixture.whenStable();http.verify();
+  });
+
 });
 
 function album(id: string): Album {

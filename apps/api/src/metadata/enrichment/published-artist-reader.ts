@@ -1,4 +1,4 @@
-import type {ArtistGenreTag,MetadataAttribution} from '@hirmos/contracts';
+import type {ArtistGenreTag,MetadataAttribution,BiographyTranslation} from '@hirmos/contracts';
 import type {Database} from '../../db/database.js';
 import {CatalogRepository} from '../../activity/catalog-repository.js';
 import type {ObjectStore} from '../../cache/object-store.js';
@@ -15,6 +15,7 @@ import type {Provenance} from './contracts.js';
 export interface PublishedArtistData {
   artist:SourceArtist;albums:SourceAlbum[];songCount:number|null;genres:ArtistGenreTag[];
   biography:string|null;externalUrl:string|null;similarArtists:SourceArtist[];topTracks:SourceTrack[];
+  biographyTranslation?:BiographyTranslation|null;
   hasImage:boolean;metadataAttribution:MetadataAttribution[];
 }
 export interface PublishedArtistAccess {
@@ -82,6 +83,7 @@ export class PublishedArtistReader implements PublishedArtistAccess {
         if(genres)credits.push(credit('genres',genres.kind==='legacy',genres.selection.sources.flatMap(s=>s.provenance?[s.provenance]:[])));
         return {artist,albums:library?.albums??[],songCount:library?.songCount??null,genres:genres?.tags??[],
           biography:biography?.value.text??null,externalUrl:publicMetadataUrl(biography?.value.url??null),
+          biographyTranslation:biography?.value.translation??null,
           similarArtists:similar,topTracks:tracks,hasImage:!!image,metadataAttribution:credits.filter(c=>c.sources.length>0)};
       });
     });

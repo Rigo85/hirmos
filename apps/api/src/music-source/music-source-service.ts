@@ -269,21 +269,30 @@ export class MusicSourceService {
     };
   }
 
-  public async artists(limit: number, cursor?: string) {
+  public async artists(limit: number, cursor?: string, withAlbums = false) {
     const source = await this.requireCurrent();
     const offset = parseCursor(cursor);
     const mirrorReady = await this.catalog?.isReady(source.id).catch(() => false) ?? false;
-    const all = mirrorReady ? null : await this.adapterFor(source).listArtists(AbortSignal.timeout(10_000));
+    const all = mirrorReady ? null : (await this.adapterFor(source).listArtists(AbortSignal.timeout(10_000))).filter(a=>!withAlbums||a.albumCount>0);
     const artists = mirrorReady
-      ? await this.catalog!.listArtists(source.id, limit + 1, offset)
+      ? await this.catalog!.listArtists(source.id, limit + 1, offset, withAlbums)
       : all!.slice(offset, offset + limit + 1);
     const page = artists.slice(0, limit);
     return {
       artists: await this.publishedArtistCards(page.map(artist=>publicArtist(source.id,artist))),
+      ...(withAlbums?{total:mirrorReady?await this.catalog!.countAlbumArtists(source.id):all!.length}:{}),
       nextCursor: mirrorReady
         ? artists.length > limit ? String(offset + page.length) : null
         : offset + page.length < all!.length ? String(offset + page.length) : null,
     };
+  }
+
+  public async artistTracks(userId:string,reference:string,limit:number,cursor?:string){
+    const {source,remoteId}=await this.resolveReference(reference);
+    if(!this.catalog||!await this.catalog.isReady(source.id))throw new MusicSourceUnavailableError('Catalog is not ready');
+    const identity=await this.catalog.artistIdentity(source.id,remoteId),offset=parseCursor(cursor);
+    const tracks=await this.catalog.artistTracks(source.id,identity.memberIds,limit+1,offset),page=tracks.slice(0,limit);
+    return {tracks:await this.personalizeTracks(userId,page.map(t=>publicTrack(source.id,t))),nextCursor:tracks.length>limit?String(offset+page.length):null};
   }
 
   public async tracks(userId: string, limit: number, cursor?: string) {
@@ -376,7 +385,7 @@ export class MusicSourceService {
         coverUrl:result.hasImage?publishedArtistImageUrl(encodeTrackReference(source.id,result.artist.id)):null,
         albumCount:result.albums.length,songCount:result.songCount,
         albums:result.albums.map(album=>publicAlbum(source.id,album)),genres:result.genres,
-        biography:result.biography,externalUrl:result.externalUrl,metadataAttribution:result.metadataAttribution,
+        biography:result.biography,biographyTranslation:result.biographyTranslation??null,externalUrl:result.externalUrl,metadataAttribution:result.metadataAttribution,
         similarArtists:await this.publishedArtistCards(result.similarArtists.map(artist=>publicArtist(source.id,artist))),
         topTracks:await this.personalizeTracks(userId,result.topTracks.map(track=>publicTrack(source.id,track)))};
     }

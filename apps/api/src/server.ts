@@ -85,9 +85,11 @@ await objectStore?.initialize();
 const independentMetadata=config.HIRMOS_METADATA_MODE==='independent';
 if(independentMetadata&&(!database||!objectStore))throw Error('Independent metadata requires PostgreSQL and an object store');
 const metadataToken=independentMetadata&&config.LISTENBRAINZ_TOKEN_FILE?readFileSync(config.LISTENBRAINZ_TOKEN_FILE,'utf8').trim():null;
+const translationKey=independentMetadata&&config.GOOGLE_TRANSLATION_KEY_FILE?readFileSync(config.GOOGLE_TRANSLATION_KEY_FILE,'utf8').trim():null;
 const mailProvider = await createSmtpMailProvider(config, thirdPartyTelemetry);
 if(metadataToken&&!/^[\w-]{8,256}$/.test(metadataToken))throw Error('Invalid ListenBrainz credential file');
 const enrichment=independentMetadata&&database&&objectStore?createEnrichmentRuntime(database,objectStore,{
+  ...(translationKey?{translation:{key:translationKey,dailyCharacters:config.TRANSLATION_DAILY_CHARACTERS}}:{}),
   musicBrainzDatabaseUrl:config.MUSICBRAINZ_DATABASE_URL,
   reportDelivery:await configuredReportDelivery(config.HIRMOS_METADATA_REPORT_FILE,mailProvider),
   token:()=>metadataToken,telemetry:thirdPartyTelemetry,observe:event=>console.info(JSON.stringify({metadata:event})),

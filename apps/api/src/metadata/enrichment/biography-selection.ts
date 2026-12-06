@@ -20,7 +20,8 @@ export function selectBiography(candidates: readonly BiographySelection[], curre
     const index = providerOrder.indexOf(value.provenance.provider);
     return index < 0 ? providerOrder.length : index;
   };
-  usable.sort((a, b) => providerRank(a) - providerRank(b)
+  usable.sort((a, b) => Number(!!a.value.translation)-Number(!!b.value.translation)
+    || providerRank(a) - providerRank(b)
     || Number(b.provenance.provider === current?.provenance.provider) - Number(a.provenance.provider === current?.provenance.provider)
     || Date.parse(b.provenance.observedAt) - Date.parse(a.provenance.observedAt)
     || a.provenance.provider.localeCompare(b.provenance.provider));

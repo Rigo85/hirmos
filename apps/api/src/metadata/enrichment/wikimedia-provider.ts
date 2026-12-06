@@ -3,6 +3,7 @@ import {SaxesParser} from 'saxes';
 import type {ThirdPartyTelemetry} from '../../integrations/third-party-request.js';
 import {confirmedArtistId,type EnrichmentRequest,type MetadataObservation,type MetadataProvider,type Provenance,type ImageLocator} from './contracts.js';
 import {metadataJson,MetadataRequestError} from './metadata-http.js';
+import type {BiographyTranslator} from './biography-translation.js';
 
 const text=z.string().trim().min(1).max(4000),qid=z.string().regex(/^Q[1-9][0-9]{0,14}$/);
 const photoClaim=z.object({rank:z.enum(['normal','preferred','deprecated']),mainsnak:z.object({
@@ -10,7 +11,7 @@ const photoClaim=z.object({rank:z.enum(['normal','preferred','deprecated']),main
 const entitySchema=z.object({id:qid,type:z.literal('item'),sitelinks:z.record(z.string(),z.object({title:text})),
   claims:z.object({P18:z.array(photoClaim).max(100).optional()})});
 type Entity=z.infer<typeof entitySchema>;
-const summarySchema=z.object({type:z.string(),wikibase_item:qid,lang:z.enum(['es','en']),title:text,
+const summarySchema=z.object({type:z.string(),wikibase_item:qid,lang:z.string().regex(/^[a-z]{2,3}$/),title:text,
   revision:z.string().regex(/^[1-9][0-9]*$/),extract:z.string().max(200000)});
 const creditField=z.object({value:z.string().max(100000)}).optional().catch(undefined);
 const imageInfoSchema=z.object({url:text,thumburl:text.optional(),thumbmime:z.string().optional(),mime:z.string(),
@@ -31,7 +32,8 @@ export class WikimediaMetadataProvider implements MetadataProvider {
   public readonly id='wikimedia';
   public readonly capabilities=supported;
   public readonly identityRequirements={biography:{namespace:'wikidata',kind:'artist'},image:{namespace:'wikidata',kind:'artist'}} as const;
-  public constructor(private readonly fetchImplementation:typeof fetch=fetch,private readonly telemetry?:ThirdPartyTelemetry){}
+  public constructor(private readonly fetchImplementation:typeof fetch=fetch,private readonly telemetry?:ThirdPartyTelemetry,
+    private readonly translator?:BiographyTranslator){}
 
   public async observe(request:EnrichmentRequest):Promise<readonly MetadataObservation[]>{
     request.signal?.throwIfAborted();
@@ -53,7 +55,13 @@ export class WikimediaMetadataProvider implements MetadataProvider {
   }
 
   private async biography(entity:Entity,request:EnrichmentRequest):Promise<MetadataObservation>{
-    for(const language of [...new Set(request.languages.filter(l=>l==='es'||l==='en'))]){
+    const originalLanguages:string[]=[...new Set(request.languages.filter(l=>l==='es'||l==='en'))];
+    // Source ordering is explicit and reproducible, not an inference from an
+    // artist's nationality or the apparent quality/length of an article.
+    const fallbackLanguages=this.translator&&originalLanguages.includes('en')?Object.keys(entity.sitelinks)
+      .filter(key=>/^[a-z]{2,3}wiki$/.test(key)).map(key=>key.slice(0,-4))
+      .filter(language=>!originalLanguages.includes(language)&&this.translator!.supportsLanguage(language)).sort():[];
+    for(const language of [...originalLanguages,...fallbackLanguages]){
       const page=entity.sitelinks[`${language}wiki`];if(!page)continue;
       const parsed=summarySchema.safeParse(await this.get(`https://${language}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(page.title)}`,'artist-biography',request));
       if(!parsed.success||parsed.data.lang!==language)throw new MetadataRequestError('invalid_response');
@@ -64,11 +72,18 @@ export class WikimediaMetadataProvider implements MetadataProvider {
       if(!summary.extract.trim())continue;
       const url=new URL(`https://${language}.wikipedia.org/w/index.php`);
       url.search=new URLSearchParams({title:summary.title,oldid:summary.revision}).toString();
-      return {capability:'biography',result:{status:'found',value:{text:summary.extract.trim(),language,url:url.href},
+      const translated=!originalLanguages.includes(language)?await this.translator!.translate({entityId:entity.id,language,
+        title:summary.title,revision:summary.revision,url:url.href,text:summary.extract.trim()},request):null;
+      const observation:MetadataObservation={capability:'biography',result:{status:'found',value:{text:translated?.text??summary.extract.trim(),
+        language:translated?'en':language,url:url.href,...(translated?{translation:translated.translation}:{})},
         provenance:this.provenance([
           {name:'Wikipedia · colaboradores',url:url.href,license:'CC-BY-SA-4.0'},
           {name:'Licencia del texto',url:'https://creativecommons.org/licenses/by-sa/4.0/',license:'CC-BY-SA-4.0'},
-        ],[`wikidata:${entity.id}`,`wikipedia:${language}:${summary.revision}`])}};
+          ...(translated?[{name:`Traducción automática · ${translated.translation.providerName}`,url:translated.translation.providerUrl,license:null}]:[]),
+        ],[`wikidata:${entity.id}`,`wikipedia:${language}:${summary.revision}`,
+          ...(translated?[`translation:${translated.translation.provider}:${translated.translation.sourceHash}`]:[])])}};
+      if(translated&&observation.result.status==='found')observation.result.provenance.origin.providers=['wikimedia',translated.translation.provider];
+      return observation;
     }
     return {capability:'biography',result:{status:'empty',provenance:this.provenance([],[`wikidata:${entity.id}:no-supported-text`])}};
   }
@@ -138,7 +153,7 @@ export class WikimediaMetadataProvider implements MetadataProvider {
   private failure(capability:Capability,error:unknown,request:EnrichmentRequest):MetadataObservation{
     request.signal?.throwIfAborted();
     return {capability,result:{status:'failed',reason:error instanceof MetadataRequestError?error.reason:'invalid_response',
-      retryAt:error instanceof MetadataRequestError?error.retryAt:null}};
+      retryAt:error instanceof MetadataRequestError?error.retryAt:null,...(error instanceof MetadataRequestError&&error.diagnostic?{diagnostic:error.diagnostic}:{})}};
   }
 }
 

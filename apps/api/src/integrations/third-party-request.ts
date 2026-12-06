@@ -44,6 +44,9 @@ export interface ThirdPartyFetchOptions {
   baseDelayMs?: number;
   telemetry?: ThirdPartyTelemetry;
   random?: () => number;
+  /** Explicit opt-in for a documented read-only POST operation. The caller must
+   * account for every possibly billed attempt; this is not write idempotency. */
+  readOnlyPost?: boolean;
 }
 
 export async function fetchWithRetry(
@@ -82,7 +85,8 @@ async function fetchWithRetryPolicy(
   const totalTimeoutMs = positiveMilliseconds(options.totalTimeoutMs, 'totalTimeoutMs');
   const baseDelayMs = Math.max(0, Math.floor(options.baseDelayMs ?? 200));
   const random = options.random ?? Math.random;
-  const retryAllowed = isReplaySafeRequest(input, init);
+  const retryAllowed = isReplaySafeRequest(input, init)
+    || options.readOnlyPost === true && (init.method ?? 'GET').toUpperCase() === 'POST';
   const startedAt = Date.now();
   const deadline = startedAt + totalTimeoutMs;
 

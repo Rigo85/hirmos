@@ -96,7 +96,7 @@ describe('ArtistComponent', () => {
       expect(fixture.nativeElement.querySelector('h1').textContent).toBe('Current artist');
       expect(fixture.nativeElement.querySelector('.artist-hero .muted').textContent).toContain('126 canciones');
       expect(fixture.nativeElement.querySelector('.form-error')).toBeNull();
-      http.verify();
+      http.match(r=>r.url.endsWith('/tracks')).forEach(r=>r.flush({tracks:[],nextCursor:null}));http.verify();
     });
   }
   it('does not invent zero songs before a catalog count is available', async () => {
@@ -134,7 +134,27 @@ describe('ArtistComponent', () => {
     expect(credits.textContent).not.toContain('Géneros anteriores');
     expect(credits.querySelector('a')?.getAttribute('rel')).toBe('noopener noreferrer');
     expect(fixture.nativeElement.textContent).not.toContain('Más información en Last.fm');
-    expect(fixture.nativeElement.textContent).toContain('Más información');http.verify();
+    expect(fixture.nativeElement.textContent).toContain('Más información');http.match(r=>r.url.endsWith('/tracks')).forEach(r=>r.flush({tracks:[],nextCursor:null}));http.verify();
+  });
+
+  it('shows and plays a catalog song without albums or popular ranking, then appends more',async()=>{
+    const fixture=TestBed.createComponent(ArtistComponent);fixture.detectChanges();const http=TestBed.inject(HttpTestingController);
+    http.expectOne('/api/library/artists/artist-id').flush({...artistWithPopularTracks(0),songCount:2});await fixture.whenStable();
+    http.expectOne('/api/library/artists/artist-id/genres').flush({genres:[]});
+    const songs=artistWithPopularTracks(2).topTracks;
+    http.expectOne(r=>r.url.endsWith('/tracks')).flush({tracks:[songs[0]],nextCursor:'1'});await fixture.whenStable();fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Canciones en tu biblioteca');expect(fixture.nativeElement.textContent).not.toContain('Canciones populares');
+    fixture.nativeElement.querySelector('.track-row__title').click();expect(selectContext).toHaveBeenCalledWith([songs[0]],0,'artist','artist-id');
+    fixture.nativeElement.querySelector('.load-more button').click();http.expectOne(r=>r.url.endsWith('/tracks')&&r.params.get('cursor')==='1').flush({tracks:[songs[1]],nextCursor:null});
+    await fixture.whenStable();fixture.detectChanges();expect(fixture.nativeElement.querySelectorAll('.track-row__title')).toHaveLength(2);http.verify();
+  });
+  it('ignores tracks returning from a previous artist',async()=>{
+    const fixture=TestBed.createComponent(ArtistComponent);fixture.detectChanges();const http=TestBed.inject(HttpTestingController);
+    http.expectOne('/api/library/artists/artist-id').flush(artistWithPopularTracks(0));await fixture.whenStable();
+    http.expectOne('/api/library/artists/artist-id/genres').flush({genres:[]});const old=http.expectOne(r=>r.url.endsWith('/tracks'));
+    route.next(convertToParamMap({id:'second'}));http.expectOne('/api/library/artists/second').flush({...artistWithPopularTracks(0),id:'second'});await fixture.whenStable();
+    http.expectOne('/api/library/artists/second/genres').flush({genres:[]});http.expectOne(r=>r.url==='/api/library/artists/second/tracks').flush({tracks:[],nextCursor:null});old.flush({tracks:artistWithPopularTracks(1).topTracks,nextCursor:null});
+    await fixture.whenStable();fixture.detectChanges();expect(fixture.nativeElement.querySelector('.track-row__title')).toBeNull();http.verify();
   });
 
 });

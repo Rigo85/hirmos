@@ -236,12 +236,21 @@ export const metadataAttributionSchema = z.object({
 });
 export type MetadataAttribution = z.infer<typeof metadataAttributionSchema>;
 
+export const biographyTranslationSchema=z.object({
+  provider:z.string().regex(/^[a-z][a-z0-9-]{1,63}$/),providerName:z.string().min(1).max(200),
+  providerUrl:z.url().refine(value=>{const u=new URL(value);return u.protocol==='https:'&&!u.username&&!u.password;}),
+  sourceLanguage:z.string().regex(/^[a-z]{2,3}$/),targetLanguage:z.literal('en'),
+  translatedAt:z.iso.datetime({offset:true}),sourceHash:z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+export type BiographyTranslation=z.infer<typeof biographyTranslationSchema>;
+
 export const artistDetailSchema = artistSchema.extend({
   albums: z.array(albumSchema),
   // Unknown until the source has a complete local catalog. Never sum album sizes.
   songCount: z.number().int().nonnegative().nullable().optional(),
   genres: z.array(artistGenreTagSchema).default([]),
   biography: z.string().nullable(),
+  biographyTranslation:biographyTranslationSchema.nullable().optional(),
   externalUrl: z.url().nullable(),
   similarArtists: z.array(artistSchema),
   topTracks: z.array(trackSchema),
@@ -325,6 +334,7 @@ export type AlbumListResponse = z.infer<typeof albumListResponseSchema>;
 
 export const artistListResponseSchema = z.object({
   artists: z.array(artistSchema),
+  total: z.number().int().nonnegative().optional(),
   nextCursor: z.string().nullable(),
 });
 export type ArtistListResponse = z.infer<typeof artistListResponseSchema>;

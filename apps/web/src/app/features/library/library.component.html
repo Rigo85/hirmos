@@ -6,6 +6,7 @@
     <button type="button" [class.active]="view() === 'tracks'" (click)="select('tracks')">Canciones <span>{{ total('tracks') ?? '…' }}</span></button>
     <button type="button" [class.active]="view() === 'genres'" (click)="select('genres')">Géneros <span>{{ total('genres') ?? '…' }}</span></button>
   </nav>
+  @if (view() === 'artists') { <label class="artist-album-filter"><input type="checkbox" [checked]="withAlbums()" (change)="filterAlbums($any($event.target).checked)"> Solo artistas con álbumes</label> }
   @if (loading()) { <div class="page-loading"><span></span><p>Ordenando la biblioteca…</p></div> }
   @if (error()) { <p class="form-error" role="alert">{{ error() }}</p> }
   @if (!loading() && !error()) {

@@ -5,6 +5,7 @@ import {metadataJson,MetadataRequestError} from './metadata-http.js';
 import {WikimediaMetadataProvider} from './wikimedia-provider.js';
 import {verifyWikidataArtistLink} from './wikidata-artist-link.js';
 import {wikidataViaDiscogs} from './wikidata-discogs-link.js';
+import type {BiographyTranslator} from './biography-translation.js';
 const relation=z.object({type:z.string(),ended:z.boolean().optional(),url:z.object({resource:z.string()}).optional()});
 const capabilities=['biography','image'] as const;
 /** Relations captured with SQL identity are the only source of MB links. */
@@ -12,7 +13,8 @@ export class MusicBrainzLinksProvider implements MetadataProvider {
   readonly id='musicbrainz-links';readonly capabilities=capabilities;
   readonly identityRequirements={biography:{namespace:'musicbrainz',kind:'artist'},image:{namespace:'musicbrainz',kind:'artist'}} as const;
   constructor(private readonly fetcher:typeof fetch=fetch,private readonly telemetry?:ThirdPartyTelemetry,
-    private readonly localLinks?:(request:EnrichmentRequest,id:string)=>Promise<{generation:string;links:{type:string;ended:boolean;url:{resource:string}}[]}|null>){}
+    private readonly localLinks?:(request:EnrichmentRequest,id:string)=>Promise<{generation:string;links:{type:string;ended:boolean;url:{resource:string}}[]}|null>,
+    private readonly translator?:BiographyTranslator){}
   async observe(request:EnrichmentRequest):Promise<readonly MetadataObservation[]>{
     const selected=capabilities.filter(c=>request.capabilities.includes(c)),id=confirmedArtistId(request.artist,'musicbrainz');
     if(!id||!z.string().uuid().safeParse(id).success)return selected.map(capability=>({capability,result:{status:'unresolved',reason:'identity_required'}}));
@@ -20,7 +22,8 @@ export class MusicBrainzLinksProvider implements MetadataProvider {
       new URL(url),{accept:'application/json','user-agent':'Hirmos/0.1 (https://github.com/Rigo85/hirmos)'},
       {provider:this.id,operation,deadlineAt:request.deadlineAt,signal:request.signal,telemetry:this.telemetry});
     const failure=(error:unknown)=>{request.signal?.throwIfAborted();return {status:'failed' as const,
-      reason:error instanceof MetadataRequestError?error.reason:'invalid_response' as const,retryAt:error instanceof MetadataRequestError?error.retryAt:null};};
+      reason:error instanceof MetadataRequestError?error.reason:'invalid_response' as const,retryAt:error instanceof MetadataRequestError?error.retryAt:null,
+      ...(error instanceof MetadataRequestError&&error.diagnostic?{diagnostic:error.diagnostic}:{})};};
     let links:z.infer<typeof relation>[],generation:string|undefined;
     try{
       const local=await this.localLinks?.(request,id);
@@ -53,7 +56,7 @@ export class MusicBrainzLinksProvider implements MetadataProvider {
         const fetcher:typeof fetch=(input,init)=>String(input)===url?Promise.resolve(Response.json(body)):this.fetcher(input,init);
         const artist={...request.artist,confirmedIdentities:[...request.artist.confirmedIdentities.filter(i=>i.reference.namespace!=='wikidata'),
           {reference:{namespace:'wikidata',kind:'artist' as const,id:qid},identityRevision:request.artist.identityRevision,evidenceIds:[`sql-link:${generation??'legacy'}:${verified.reason}`]}]};
-        const observations=await new WikimediaMetadataProvider(fetcher,this.telemetry).observe({...request,artist,capabilities:selected});
+        const observations=await new WikimediaMetadataProvider(fetcher,this.telemetry,this.translator).observe({...request,artist,capabilities:selected});
         for(const item of observations)if(item.result.status==='found'||item.result.status==='empty')
           item.result.provenance.origin.evidence=[...item.result.provenance.origin.evidence,`identity-link:${verified.reason}`];
         return observations;
@@ -61,8 +64,10 @@ export class MusicBrainzLinksProvider implements MetadataProvider {
       const original=(await linked).find(o=>o.capability===capability);if(!original)throw new MetadataRequestError('invalid_response');
       const observation=structuredClone(original);
       if(observation.result.status==='found'||observation.result.status==='empty'){
+        const origins=observation.result.provenance.origin.providers;
         observation.result.provenance=this.provenance('wikimedia',id,observation.result.provenance.attribution,
           [...observation.result.provenance.origin.evidence,...(generation?[`musicbrainz-sql:${generation}`]:[])]);
+        observation.result.provenance.origin.providers=[...new Set(['musicbrainz',...origins])];
         if(observation.capability==='image'&&observation.result.status==='found'&&observation.result.value.alternatives)
           observation.result.value.alternatives=observation.result.value.alternatives.map(a=>({...a,provenance:this.provenance('wikimedia',id,a.provenance.attribution,a.provenance.origin.evidence)}));
       }return observation;

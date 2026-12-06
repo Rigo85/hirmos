@@ -21,6 +21,10 @@ import {RecordingCorrespondenceService} from './recording-correspondence-service
 import {RelatedClosingPass} from './related-closing-pass.js';
 import {enrichmentContextKey} from './enrichment-repository.js';
 import {biographyLanguages} from './biography-policy.js';
+import {GoogleTranslationProvider} from './google-translation-provider.js';
+import {CachedBiographyTranslator} from './biography-translation.js';
+import {WikipediaTranslationProvider} from './wikipedia-translation-provider.js';
+import type {MetadataProvider} from './contracts.js';
 
 /** One composition for the server and isolated preview. Provider enablement and
  * origin policy remain durable operator configuration; construction does not
@@ -30,20 +34,25 @@ export function createEnrichmentRuntime(db:Database,store:ObjectStore,options:{
   observe?:(event:object)=>void;fetch?:typeof fetch;identityRetryHours?:number;
   musicBrainzDatabaseUrl?:string;musicBrainzReader?:MusicBrainzSqlReader;
   reportDelivery?:ReportDelivery;
+  translation?:{key:string;dailyCharacters?:number};
   rejectedResponse?:(event:{provider:string;diagnostic:string;row?:number;body:string})=>void;
 }){
   const fetcher=options.fetch??fetch,telemetry=options.telemetry,revision=options.policyRevision??'metadata-en-sql-v4';
   const sql=options.musicBrainzReader??(options.musicBrainzDatabaseUrl?new PostgresMusicBrainzReader(options.musicBrainzDatabaseUrl,options.observe):null);
   const listenBrainzGate=new ListenBrainzDatabaseGate(db,options.observe);
   const listenBrainzFetch:typeof fetch=(input,init)=>listenBrainzGate.fetch(fetcher,input,init);
-  const providers=[new ListenBrainzMetadataProvider(options.token,listenBrainzFetch,telemetry,process.env['NODE_ENV']==='production'?undefined:options.rejectedResponse,localMusicBrainzNames(db,sql)),
+  const providers:MetadataProvider[]=[new ListenBrainzMetadataProvider(options.token,listenBrainzFetch,telemetry,process.env['NODE_ENV']==='production'?undefined:options.rejectedResponse,localMusicBrainzNames(db,sql)),
     new ListenBrainzRelatedProvider(listenBrainzFetch,telemetry,localMusicBrainzNames(db,sql)),new MusicBrainzSqlGenresProvider(sql,localMusicBrainzLinks(db)),
     new WikimediaMetadataProvider(fetcher,telemetry),
     new MusicBrainzLinksProvider(fetcher,telemetry,localMusicBrainzLinks(db)),
     new MusicBrainzSqlIdentityProvider(sql)];
+  if(options.translation)providers.push(new WikipediaTranslationProvider(db,new CachedBiographyTranslator(db,
+    new GoogleTranslationProvider(options.translation.key,fetcher,telemetry),options.translation.dailyCharacters??10000),fetcher,telemetry));
+  else providers.push({id:'wikipedia-translation',capabilities:['biography'],observe:async()=>[
+    {capability:'biography',result:{status:'failed',reason:'configuration',retryAt:null,diagnostic:'translation_not_configured'}}]});
   const coordinator=new EnrichmentCoordinator(db,async(_source,id)=>{
     const provider=providers.find(p=>p.id===id);if(!provider)throw Error('Metadata provider factory is not configured');return provider;
-  },{revision,normalizedArtistUnions:true,identityRetryHours:options.identityRetryHours,providerOrder:['musicbrainz-links','wikimedia'],identityProviders:['musicbrainz-identity'],imageProviderOrder:['musicbrainz-links','wikimedia'],popularProviderOrder:['listenbrainz'],
+  },{revision,normalizedArtistUnions:true,identityRetryHours:options.identityRetryHours,providerOrder:['musicbrainz-links','wikimedia','wikipedia-translation'],identityProviders:['musicbrainz-identity'],imageProviderOrder:['musicbrainz-links','wikimedia'],popularProviderOrder:['listenbrainz'],
     relatedProviderOrder:['listenbrainz-related'],genreRules:[{provider:'musicbrainz',baseWeight:20,voteWeight:3,maxWeight:80}]},
   options.observe,{store,load:artistImageLoader(async()=>{throw Error('Source enrichment is not enabled by this policy');},
     new Map([['wikimedia',wikimediaImageHosts],['musicbrainz-resolved',wikimediaImageHosts],['musicbrainz-links',wikimediaImageHosts]]),telemetry)},options.scope,
@@ -51,7 +60,8 @@ export function createEnrichmentRuntime(db:Database,store:ObjectStore,options:{
   // Independent services make progress while another service waits/retries.
   // SQL leases still prevent duplicate jobs across workers/processes.
   const closing=new RelatedClosingPass(db,revision,enrichmentContextKey(biographyLanguages,'US'),['listenbrainz-related'],options.scope,options.observe);
-  const workers=[['musicbrainz-identity','musicbrainz','musicbrainz-links'],['wikimedia'],['listenbrainz','listenbrainz-related']]
+  const workers=[['musicbrainz-identity','musicbrainz','musicbrainz-links'],['wikimedia'],['listenbrainz','listenbrainz-related'],
+    ['wikipedia-translation']]
     .map(group=>new EnrichmentWorker({enqueueDue:()=>coordinator.enqueueDue(group),
       runNext:async(id,signal)=>{const worked=await coordinator.runNext(id,signal,group);
         if(!worked&&group.includes('musicbrainz-identity'))await closing.run(signal);return worked;

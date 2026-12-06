@@ -180,3 +180,20 @@ describe('ListenBrainz related acquisition',()=>{
     expect(await new ListenBrainzRelatedProvider(vi.fn(async()=>Response.json([]))).observe(input())).toMatchObject([{result:{status:'empty'}}]);
   });
 });
+
+ describe('Translated Wikipedia fallback',()=>{
+ const translator={supportsLanguage:(l:string)=>l==='el',translate:vi.fn(async()=>({text:'Translated biography',translation:{provider:'google-translate',providerName:'Google Translate',providerUrl:'https://translate.google.com/',sourceLanguage:'el',targetLanguage:'en' as const,translatedAt:new Date().toISOString(),sourceHash:'a'.repeat(64)}}))};
+ it('translates only a matching entity after English is absent',async()=>{
+  translator.translate.mockClear();const e=entity();e.entities.Q123.sitelinks={elwiki:{title:'Example'}} as never;
+  const input=request();input.capabilities=['biography'];input.languages=['en'];
+  const result=await new WikimediaMetadataProvider(fetcher(e,{...summary(),lang:'el'}),undefined,translator).observe(input);
+  expect(result[0]).toMatchObject({result:{status:'found',value:{language:'en',translation:{sourceLanguage:'el'}}}});validateObservation(result[0]!,'wikimedia');expect(translator.translate).toHaveBeenCalledTimes(1);
+ });
+ it('does not translate English or a different entity',async()=>{
+  translator.translate.mockClear();const input=request();input.capabilities=['biography'];input.languages=['en'];
+  await new WikimediaMetadataProvider(fetcher(entity(),{...summary(),lang:'en'}),undefined,translator).observe(input);
+  const e=entity();e.entities.Q123.sitelinks={elwiki:{title:'Example'}} as never;
+  const result=await new WikimediaMetadataProvider(fetcher(e,{...summary(),lang:'el',wikibase_item:'Q999'}),undefined,translator).observe(input);
+  expect(result[0]).toMatchObject({result:{status:'unresolved'}});expect(translator.translate).not.toHaveBeenCalled();
+ });
+ });

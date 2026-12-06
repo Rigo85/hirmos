@@ -436,3 +436,13 @@ img.mini-cover { width:48px; height:48px; object-fit:cover; }
 
 /* A discography must not hide its last album at the tablet breakpoint. */
 .artist-discography.album-grid--five .album-card:last-child { display:grid; }
+
+// Only the biography translation notice; does not alter player or track layouts.
+.biography-translation { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin-top:14px; color:var(--muted); font-size:12px; line-height:1.5; }
+.artist-biography .biography-translation a { margin:0; min-height:24px; align-items:center; }
+.biography-translation img { display:block; max-width:100%; height:auto; }
+
+.artist-album-filter { display:flex; align-items:center; gap:10px; min-height:44px; margin:16px 0; width:fit-content; cursor:pointer; }
+.artist-album-filter input { width:18px; height:18px; accent-color:var(--accent); }
+
+.artist-library-tracks { max-height:420px; overflow-y:auto; overscroll-behavior:contain; scrollbar-gutter:stable; }

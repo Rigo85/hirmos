@@ -32,6 +32,8 @@ export class LibraryComponent {
   protected readonly loadingMore = signal(false);
   protected readonly error = signal<string | null>(null);
   protected readonly year = signal<number | null>(null);
+  protected readonly withAlbums = signal(false);
+  protected readonly filteredTotal = signal<number|null>(null);
   private loadVersion = 0;
 
   public constructor() {
@@ -43,6 +45,8 @@ export class LibraryComponent {
       const requestedYear = Number.parseInt(params.get('year') ?? '', 10);
       this.view.set(Number.isInteger(requestedYear) ? 'albums' : selected);
       this.year.set(Number.isInteger(requestedYear) ? requestedYear : null);
+      this.withAlbums.set(params.get('withAlbums') === 'true');
+      this.filteredTotal.set(null);
       this.nextCursor.set(null);
       this.loadingMore.set(false);
       void this.load(this.year());
@@ -55,6 +59,9 @@ export class LibraryComponent {
       queryParams: { view: view === 'albums' ? null : view, year: null },
     });
   }
+  protected filterAlbums(checked:boolean):void {
+    void this.router.navigate([], {relativeTo:this.route,queryParams:{withAlbums:checked?'true':null},queryParamsHandling:'merge'});
+  }
   protected play(track: Track): void { void this.playback.select(track); }
 
   protected async loadMore(): Promise<void> {
@@ -64,6 +71,7 @@ export class LibraryComponent {
   }
 
   protected total(view: LibraryView): number | null {
+    if (view === 'artists' && this.withAlbums()) return this.filteredTotal();
     if (view === 'albums' && this.year()) return null;
     const stats = this.stats();
     return stats?.ready ? stats[view] : null;
@@ -92,9 +100,10 @@ export class LibraryComponent {
         }
         case 'artists': {
           const result = await firstValueFrom(this.http.get<ArtistListResponse>(
-            '/api/library/artists', { params: { limit: 100, ...(cursor ? { cursor } : {}) } },
+            '/api/library/artists', { params: { limit: 100, ...(this.withAlbums()?{withAlbums:'true'}:{}), ...(cursor ? { cursor } : {}) } },
           ));
           if (version !== this.loadVersion || this.view() !== view) return;
+          this.filteredTotal.set(result.total??null);
           this.artists.update((current) => cursor ? [...current, ...result.artists] : result.artists);
           this.nextCursor.set(result.nextCursor);
           break;
@@ -116,7 +125,7 @@ export class LibraryComponent {
           break;
         }
       }
-    } catch { this.error.set('No pudimos cargar la biblioteca.'); }
+    } catch { if(version===this.loadVersion&&!this.destroyRef.destroyed)this.error.set('No pudimos cargar la biblioteca.'); }
     finally {
       if (version === this.loadVersion) {
         this.loading.set(false);

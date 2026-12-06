@@ -26,6 +26,8 @@ const configSchema = z.object({
   LASTFM_API_KEY: z.string().min(1).optional(),
   HIRMOS_METADATA_MODE: z.enum(['legacy','independent']).default('legacy'),
   LISTENBRAINZ_TOKEN_FILE: z.string().min(1).optional(),
+  GOOGLE_TRANSLATION_KEY_FILE:z.string().min(1).optional(),
+  TRANSLATION_DAILY_CHARACTERS:z.coerce.number().int().min(1).max(10000).default(10000),
   MUSICBRAINZ_DATABASE_URL: z.string().min(1).optional(),
   HIRMOS_METADATA_REPORT_FILE: z.string().min(1).optional(),
   HIRMOS_CACHE_DIR: z.string().min(1).optional(),

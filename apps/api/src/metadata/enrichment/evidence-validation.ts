@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import {biographyTranslationSchema} from '@hirmos/contracts';
 import type { MetadataObservation } from './contracts.js';
 
 const text = z.string().trim().min(1).max(4000);
@@ -40,7 +41,8 @@ const schemas = {
       documents:z.array(z.object({url,sha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict()).max(200),
       reciprocalReferences:z.array(external).max(10)}).strict().optional(),
   }).strict()).min(1).max(10000),
-  biography: z.object({ text: z.string().trim().min(1).max(200000), language: z.string().max(40).nullable(), url: url.nullable() }).strict(),
+  biography: z.object({ text: z.string().trim().min(1).max(200000), language: z.string().max(40).nullable(), url: url.nullable(),
+    translation:biographyTranslationSchema.optional() }).strict().refine(value=>!value.translation||value.language===value.translation.targetLanguage),
   image: z.object({ locator: z.union([
     z.object({ kind: z.literal('source-cover'), sourceId: z.uuid(), coverArtId: id }).strict(),
     z.object({ kind: z.literal('remote-image'), url }).strict(),

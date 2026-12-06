@@ -134,11 +134,11 @@ Desactivar consultas conserva el histórico. La primera selección implementada 
 biografía: inglés único, texto/atribución atómicos y versión anterior restaurable
 por 30 días. Restaurar pausa la publicación hasta reanudación explícita. El lector
 solo muestra inglés identificado por el proveedor; no adivina el idioma de textos
-heredados. Esos datos se conservan internamente. Sin inglés disponible, no muestra
-biografía; errores o vacíos conservan la última selección inglesa válida.
+heredados. Esos datos se conservan internamente. Sin inglés disponible puede usar una traducción automática autorizada; errores o
+vacíos conservan la última selección inglesa válida.
 
-`biography-policy.ts` centraliza adquisición, selección y lectura. No hay traducción
-automática ni excepciones por artista; el inglés no garantiza veracidad editorial.
+`biography-policy.ts` centraliza adquisición, selección y lectura. El original inglés tiene prioridad sobre cualquier traducción; el inglés no
+garantiza veracidad editorial.
 La tabla `0035` conserva el historial de las excepciones anteriores, que ya no
 intervienen en el refresco. El contexto de caché y revisión de composición cambian
 con la política. Prueba: `npm run test:biography-language:pg`, con
@@ -1215,3 +1215,31 @@ uniones dudosas siempre requieren confirmación explícita.
 Hirmos se distribuye bajo la
 [GNU Affero General Public License v3.0](LICENSE), exclusivamente en su versión
 3 (`AGPL-3.0-only`).
+
+### Traducción opcional de biografías
+
+El proveedor independiente `wikipedia-translation` usa Google Cloud Translation
+Basic v2 con `model=nmt` y texto plano. Requiere migración 0053, habilitación
+explícita del proveedor de biografía y `GOOGLE_TRANSLATION_KEY_FILE` en el servidor.
+La clave nunca se distribuye a la PWA ni al APK. `TRANSLATION_DAILY_CHARACTERS`
+limita reservas a 10.000 por día como máximo, con calendario del Pacífico.
+Cada intento consume reserva; no se reembolsa un resultado incierto.
+
+Solo traduce artículos cuya entidad coincide con el artista confirmado cuando
+falta inglés; los errores de red no se interpretan como ausencia. Los idiomas
+compatibles se recorren por código en orden estable. PostgreSQL conserva original,
+revisión, hash y traducción. El mismo texto reutiliza la caché aunque cambie la
+revisión; leases evitan traducciones simultáneas. Un fallo tras enviar una petición
+puede requerir repetirla: la API externa no ofrece una garantía de cobro único.
+
+La ficha identifica la traducción automática, muestra atribución a Google Translate
+y enlaza al original. Cuota o credenciales fallidas no bloquean otros proveedores.
+
+Las fichas incluyen «Canciones en tu biblioteca», una lista paginada por crédito
+del artista confirmado que conserva cada ID y álbum, independiente de Populares.
+Biblioteca/Artistas permite filtrar por artistas con álbumes antes de paginar.
+
+El archivo privado `HIRMOS_METADATA_REPORT_FILE`, cuando habilita entregas,
+requiere `startAt` ISO UTC (además de fuente, canal y destino) para delimitar el
+primer pase notificable y evitar el envío de reportes históricos acumulados.
+SMTP reutiliza `MailProvider`; los estados de entrega incierta requieren revisión.
