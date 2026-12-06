@@ -4,6 +4,7 @@ import {confirmedArtistId,type EnrichmentRequest,type MetadataObservation,type M
 import {metadataJson,MetadataRequestError} from './metadata-http.js';
 import {WikimediaMetadataProvider} from './wikimedia-provider.js';
 import {verifyWikidataArtistLink} from './wikidata-artist-link.js';
+import {wikidataViaDiscogs} from './wikidata-discogs-link.js';
 const relation=z.object({type:z.string(),ended:z.boolean().optional(),url:z.object({resource:z.string()}).optional()});
 const capabilities=['biography','image'] as const;
 /** Relations captured with SQL identity are the only source of MB links. */
@@ -32,19 +33,30 @@ export class MusicBrainzLinksProvider implements MetadataProvider {
       return ['https:','http:'].includes(u.protocol)&&u.hostname===host&&!u.username&&!u.password&&!u.port&&!u.hash?[u]:[];}catch{return [];}});
     const output:MetadataObservation[]=[];
     let linked:Promise<readonly MetadataObservation[]>|undefined;
+    let discovered:ReturnType<typeof wikidataViaDiscogs>|undefined;
     const viaWikidata=async(capability:typeof capabilities[number]):Promise<MetadataObservation>=>{
       const ids=[...new Set(urls(['wikidata'],'www.wikidata.org').filter(u=>!u.search&&/^\/wiki\/Q[1-9]\d*$/.test(u.pathname)).map(u=>u.pathname.slice(6)))];
+      let fallback:Awaited<ReturnType<typeof wikidataViaDiscogs>>=null;
+      if(!ids.length){
+        const discogs=[...new Set(urls(['discogs'],'www.discogs.com').filter(u=>!u.search&&/^\/artist\/[1-9]\d*$/.test(u.pathname)).map(u=>u.pathname.slice(8)))];
+        if(discogs.length===1){discovered??=wikidataViaDiscogs(discogs[0]!,{id,names:[request.artist.name,...request.artist.aliases]},get);fallback=await discovered;}
+        if(discogs.length>1||fallback?.reason==='ambiguous')return {capability,result:{status:'unresolved',reason:'ambiguous'}};
+        if(fallback)ids.push(fallback.id);
+      }
       if(ids.length!==1)return {capability,result:ids.length?{status:'unresolved',reason:'ambiguous'}:{status:'unsupported'}};
       linked??=(async()=>{
-        const qid=ids[0]!,url=`https://www.wikidata.org/wiki/Special:EntityData/${qid}.json`,body=await get(url,'linked-identity');
-        const verified=verifyWikidataArtistLink(body,qid,{id,name:request.artist.name});
+        const qid=ids[0]!,url=`https://www.wikidata.org/wiki/Special:EntityData/${qid}.json`,body=fallback?.body??await get(url,'linked-identity');
+        const verified=fallback?{accepted:true,reason:fallback.reason}:verifyWikidataArtistLink(body,qid,{id,name:request.artist.name});
         if(!verified.accepted)return selected.map(capability=>({capability,result:{status:'unresolved' as const,reason:'ambiguous' as const}}));
         // Reuse exactly the verified entity, not a second network read which can
         // have changed between identity validation and content retrieval.
         const fetcher:typeof fetch=(input,init)=>String(input)===url?Promise.resolve(Response.json(body)):this.fetcher(input,init);
         const artist={...request.artist,confirmedIdentities:[...request.artist.confirmedIdentities.filter(i=>i.reference.namespace!=='wikidata'),
           {reference:{namespace:'wikidata',kind:'artist' as const,id:qid},identityRevision:request.artist.identityRevision,evidenceIds:[`sql-link:${generation??'legacy'}:${verified.reason}`]}]};
-        return new WikimediaMetadataProvider(fetcher,this.telemetry).observe({...request,artist,capabilities:selected});
+        const observations=await new WikimediaMetadataProvider(fetcher,this.telemetry).observe({...request,artist,capabilities:selected});
+        for(const item of observations)if(item.result.status==='found'||item.result.status==='empty')
+          item.result.provenance.origin.evidence=[...item.result.provenance.origin.evidence,`identity-link:${verified.reason}`];
+        return observations;
       })();
       const original=(await linked).find(o=>o.capability===capability);if(!original)throw new MetadataRequestError('invalid_response');
       const observation=structuredClone(original);

@@ -18,6 +18,9 @@ import type {EnrichmentScope} from './enrichment-jobs.js';
 import {MusicBrainzLinksProvider} from './musicbrainz-links-provider.js';
 import {ReviewNotificationWorker,type ReportDelivery} from './review-notifications.js';
 import {RecordingCorrespondenceService} from './recording-correspondence-service.js';
+import {RelatedClosingPass} from './related-closing-pass.js';
+import {enrichmentContextKey} from './enrichment-repository.js';
+import {biographyLanguages} from './biography-policy.js';
 
 /** One composition for the server and isolated preview. Provider enablement and
  * origin policy remain durable operator configuration; construction does not
@@ -47,9 +50,12 @@ export function createEnrichmentRuntime(db:Database,store:ObjectStore,options:{
     new RecordingCorrespondenceService(db,sql));
   // Independent services make progress while another service waits/retries.
   // SQL leases still prevent duplicate jobs across workers/processes.
+  const closing=new RelatedClosingPass(db,revision,enrichmentContextKey(biographyLanguages,'US'),['listenbrainz-related'],options.scope,options.observe);
   const workers=[['musicbrainz-identity','musicbrainz','musicbrainz-links'],['wikimedia'],['listenbrainz','listenbrainz-related']]
     .map(group=>new EnrichmentWorker({enqueueDue:()=>coordinator.enqueueDue(group),
-      runNext:(id,signal)=>coordinator.runNext(id,signal,group)},options.observe,0,group.includes('musicbrainz-identity')||group.includes('listenbrainz')?60000:3600000));
+      runNext:async(id,signal)=>{const worked=await coordinator.runNext(id,signal,group);
+        if(!worked&&group.includes('musicbrainz-identity'))await closing.run(signal);return worked;
+      }},options.observe,0,group.includes('musicbrainz-identity')||group.includes('listenbrainz')?60000:3600000));
   const reports=options.reportDelivery?new ReviewNotificationWorker(db,options.reportDelivery,options.observe):undefined;
   const worker={start:()=>{workers.forEach(w=>w.start());reports?.start();},wake:()=>workers.forEach(w=>w.wake()),
     stop:async()=>{await Promise.all([...workers.map(w=>w.stop()),reports?.stop()]);await sql?.close();}};

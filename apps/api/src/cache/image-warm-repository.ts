@@ -68,26 +68,21 @@ export class ImageWarmRepository {
     const result = await this.db.query<{
       id: string; source_id: string; remote_id: string; size: string; attempts: number;
     }>(
-      `WITH candidate AS (
-         SELECT job.id
-           FROM background_jobs job
+      `WITH referenced AS MATERIALIZED (
+         SELECT source_id, cover_art_id FROM catalog_albums
+          WHERE missing_since IS NULL AND cover_art_id IS NOT NULL
+         UNION
+         SELECT source_id, cover_art_id FROM catalog_artists
+          WHERE $3::boolean AND missing_since IS NULL AND cover_art_id IS NOT NULL
+         UNION
+         SELECT source_id, cover_art_id FROM catalog_tracks
+          WHERE missing_since IS NULL AND cover_art_id IS NOT NULL
+       ), candidate AS (
+         SELECT job.id FROM background_jobs job
           WHERE job.kind = 'image_warm'
-            AND EXISTS (
-              SELECT 1 FROM catalog_albums album
-               WHERE album.source_id = (job.payload->>'sourceId')::uuid
-                 AND album.cover_art_id = job.payload->>'remoteId'
-                 AND album.missing_since IS NULL
-              UNION ALL
-              SELECT 1 FROM catalog_artists artist
-               WHERE $3::boolean AND artist.source_id = (job.payload->>'sourceId')::uuid
-                 AND artist.cover_art_id = job.payload->>'remoteId'
-                 AND artist.missing_since IS NULL
-              UNION ALL
-              SELECT 1 FROM catalog_tracks track
-               WHERE track.source_id = (job.payload->>'sourceId')::uuid
-                 AND track.cover_art_id = job.payload->>'remoteId'
-                 AND track.missing_since IS NULL
-            )
+            AND EXISTS (SELECT 1 FROM referenced ref
+              WHERE ref.source_id = (job.payload->>'sourceId')::uuid
+                AND ref.cover_art_id = job.payload->>'remoteId')
             AND (
               (job.status IN ('pending', 'failed') AND job.available_at <= now())
               OR (job.status = 'running' AND job.lease_expires_at < now())

@@ -17,6 +17,14 @@ export type RelatedPublication='published'|'validated'|'retained'|'paused';
 export class RelatedRepository {
   public constructor(private readonly db:Database){}
   public async publish(p:PreparedArtist,key:string,order:readonly string[]):Promise<RelatedPublication>{
+    return this.select(p,key,order,false);
+  }
+  /** A local closing pass re-resolves a still-valid observation against today's
+   * identities. It never rewrites the historical HTTP attempt or its expiry. */
+  public async revalidate(p:PreparedArtist,key:string,order:readonly string[]):Promise<RelatedPublication>{
+    return this.select(p,key,order,true);
+  }
+  private async select(p:PreparedArtist,key:string,order:readonly string[],cached:boolean):Promise<RelatedPublication>{
     if(!/^[a-f0-9]{64}$/.test(key)||!order.length||order.length>32||new Set(order).size!==order.length)throw Error('Invalid related policy');
     return catalogTransaction(this.db,p.sourceId,p.epoch,async tx=>{
       await tx.query('SELECT provider FROM metadata_enrichment_providers WHERE source_id=$1 ORDER BY provider FOR UPDATE',[p.sourceId]);
@@ -26,9 +34,11 @@ export class RelatedRepository {
         FROM metadata_enrichment_evidence e JOIN metadata_enrichment_providers p USING(source_id,provider)
         WHERE e.source_id=$1 AND e.remote_artist_id=$2 AND e.capability='related' AND e.context_key=$3
           AND e.last_outcome='found' AND e.positive IS NOT NULL AND e.positive_identity_hash=$4
-          AND e.positive_expires_at>clock_timestamp() AND e.attempt_target_revision=$5::bigint
+          AND e.positive_expires_at>clock_timestamp()
+          AND (($6::boolean AND p.fetch_enabled AND NOT hirmos_metadata_paused(e.source_id,e.remote_artist_id,e.provider))
+            OR (NOT $6::boolean AND e.attempt_target_revision=$5::bigint))
           AND e.attempt_provider_revision=p.revision AND 'related'=ANY(p.capabilities)`,
-      [p.sourceId,p.artistId,key,target.identity_hash,p.revision])).rows;
+      [p.sourceId,p.artistId,key,target.identity_hash,p.revision,cached])).rows;
       for(const provider of order){
         const candidate=evidence.find(e=>e.provider===provider);
         if(!candidate||!eligible(candidate.positive.provenance,candidate.allowed_origins))continue;
