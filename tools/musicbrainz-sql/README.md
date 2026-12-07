@@ -38,7 +38,7 @@ marker into a partial import. The updater is a separate, unimplemented component
 
 ## Enable separately from installation
 
-Apply Hirmos migrations through `0047` to the intended Hirmos database, configure
+Apply all migrations shipped with the Hirmos version to the intended database, configure
 the independent metadata providers, and set `HIRMOS_METADATA_MODE=independent`.
 Installing this SQL profile alone does not enable metadata jobs. `legacy` remains
 the default runtime mode. Explicit operator pauses remain paused after migration,
