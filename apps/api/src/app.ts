@@ -1,3 +1,5 @@
+import {registerListenBrainzRoutes} from './routes/listenbrainz-routes.js';
+import type {ListenBrainzService} from './scrobbling/listenbrainz-service.js';
 import { access } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import cookie from '@fastify/cookie';
@@ -36,6 +38,7 @@ export interface BuildAppOptions {
   database?: Database;
   revocations?: SessionRevocationNotifier;
   logger?: boolean;
+  listenBrainz?:ListenBrainzService;
 }
 
 export async function buildApp(options: BuildAppOptions): Promise<FastifyInstance> {
@@ -118,6 +121,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     );
   }
 
+  await registerListenBrainzRoutes(app,options.listenBrainz);
   await registerAccountRoutes(app, options.accountService, rateLimiter);
   await registerSessionManagementRoutes(app, options.config, options.database, options.revocations);
   await registerBackupRoutes(app, options.database);

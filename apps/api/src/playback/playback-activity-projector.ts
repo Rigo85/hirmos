@@ -103,8 +103,8 @@ async function project(db: Database, userId: string, fact: Transition, at: Date)
   if ((fact.name === 'update' || ended || failed) && instance && instance === progress.playbackInstanceId
     && progress.positionMs > before.positionMs
     && (before.status === 'playing' || (failed && before.status === 'paused'))) {
-    const started = await db.query(`UPDATE playback_activity_instances SET started = true
-      WHERE id = $1 AND user_id = $2 AND NOT started AND NOT closed RETURNING id`, [instance, userId]);
+    const started = await db.query(`UPDATE playback_activity_instances SET started = true, started_at=$3
+      WHERE id = $1 AND user_id = $2 AND NOT started AND NOT closed RETURNING id`, [instance, userId, new Date(Math.max(Date.parse(before.positionObservedAt),at.getTime()-60_000))]);
     if (started.rowCount) await event('started', progress);
     const open = await db.query('SELECT id FROM playback_activity_instances WHERE id = $1 AND user_id = $2 AND NOT closed', [instance, userId]);
     // A pause may win the transaction race before the owner reports the

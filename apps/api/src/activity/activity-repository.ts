@@ -1,3 +1,4 @@
+import {captureListen} from '../scrobbling/listenbrainz-repository.js';
 import type { PlaybackSnapshot } from '@hirmos/contracts';
 import type { Database } from '../db/database.js';
 import { decodeTrackReference, encodeTrackReference } from '../music-source/track-reference.js';
@@ -89,6 +90,12 @@ export class ActivityRepository {
       : 0;
     await this.updateStats(input.userId, after.sourceId, after.remoteId, 'progressed',
       input.after.positionMs, listenedMs);
+    if (listenedMs>0 && input.after.playbackInstanceId) {
+      const instance=(await this.db.query<{started_at:Date|null}>('SELECT started_at FROM playback_activity_instances WHERE id=$1 AND user_id=$2',
+        [input.after.playbackInstanceId,input.userId])).rows[0];
+      if(instance?.started_at)await captureListen(this.db,{userId:input.userId,origin:'online',executionId:input.after.playbackInstanceId,
+        sourceId:after.sourceId,trackId:after.remoteId,startedAt:instance.started_at,heardMs:listenedMs});
+    }
   }
 
   public async recentTrackReferences(

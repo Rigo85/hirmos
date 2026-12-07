@@ -1251,3 +1251,32 @@ El archivo privado `HIRMOS_METADATA_REPORT_FILE`, cuando habilita entregas,
 requiere `startAt` ISO UTC (además de fuente, canal y destino) para delimitar el
 primer pase notificable y evitar el envío de reportes históricos acumulados.
 SMTP reutiliza `MailProvider`; los estados de entrega incierta requieren revisión.
+
+## Reporte opcional de escuchas a ListenBrainz
+
+En **Mi cuenta → Escuchas en ListenBrainz**, cada usuario puede vincular su propio
+User Token y autorizar el envío de escuchas nuevas. Hirmos no crea cuentas externas
+ni usa el token de rankings para esta función. El token se valida y guarda cifrado
+con `DATA_ENCRYPTION_KEY`; nunca se devuelve al navegador.
+
+Solo se envían ejecuciones iniciadas desde la activación que alcancen media
+canción o cuatro minutos, lo menor. La PWA offline conserva sus recibos y los
+importa al volver explícitamente online. No se importa historial anterior ni se
+envía `playing_now`. Desvincular borra la credencial y cancela pendientes; una
+petición ya recibida por ListenBrainz puede terminar.
+
+La migración `0054_listenbrainz_scrobbling.sql` añade conexiones y entregas
+PostgreSQL. El proyector de actividad y el importador offline escriben las entregas
+en su misma transacción, sin HTTP en reproducción. Un worker usa leases y payloads
+inmutables, comparte el límite ListenBrainz de 1,5 segundos y limita cada entrega
+a ocho intentos/24 horas. No reintenta errores de autorización o de datos, ni
+JSON inválido. Las entregas retenidas aparecen en la cuenta para revisión; no hay
+editor ni reenvío manual en esta unidad. Un token rechazado requiere desvincular y
+vincular otra vez; no recupera escuchas anteriores a la nueva activación.
+
+Se conservan artista/título/álbum/duración y fecha originales del envío. No se
+asigna un MBID exacto a partir de Populares. La deduplicación interna y de
+ListenBrainz no cubre importaciones paralelas hechas por otras aplicaciones.
+
+Verificación: `npm run build:api` y, con PostgreSQL temporal exclusivo,
+`HIRMOS_TEST_DATABASE_URL=postgres://postgres:example@127.0.0.1:55447/hirmos_core_test node scripts/test-scrobbling.mjs`.

@@ -40,6 +40,7 @@ afterEach(() => {
 async function setup() {
   const fixture = TestBed.createComponent(AccountComponent);
   fixture.detectChanges();
+  TestBed.inject(HttpTestingController).expectOne('/api/account/listenbrainz').flush({connected:false});
   TestBed.inject(HttpTestingController)
     .expectOne('/api/account/sessions?offset=0')
     .flush({ sessions: [item], hasMore: false });

@@ -1,3 +1,4 @@
+import {captureListen} from '../scrobbling/listenbrainz-repository.js';
 import type {OfflineListen,OfflineListenAck} from '@hirmos/contracts';
 import type {Database} from '../db/database.js';
 import {decodeTrackReference} from '../music-source/track-reference.js';
@@ -41,6 +42,8 @@ export async function importOfflineListens(db:Database,userId:string,reports:Off
       await connection.query('INSERT INTO offline_listen_receipts(user_id,id,execution_id,payload) VALUES($1,$2,$3,$4::jsonb)',
         [userId,report.id,report.executionId,JSON.stringify(report)]);
       await activity.recordOffline(userId,reference.sourceId,reference.remoteId,new Date(report.at),report.heardMs,false);
+      await captureListen(connection,{userId,origin:'offline',executionId:report.executionId,sourceId:reference.sourceId,
+        trackId:reference.remoteId,startedAt:new Date(report.startedAt),heardMs:report.heardMs});
       result.accepted.push(report.id);
     }
     return result;

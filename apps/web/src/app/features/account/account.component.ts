@@ -1,3 +1,4 @@
+import {ListenBrainzSettingsComponent} from './listenbrainz-settings.component';
 import { DatePipe } from '@angular/common';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { ChangeDetectorRef, Component, ElementRef, inject, signal, viewChild } from '@angular/core';
@@ -38,7 +39,7 @@ export function sessionBrowser(agent: string | null): string {
 
 @Component({
   selector: 'app-account',
-  imports: [DatePipe, AppIconComponent, PasswordSettingsComponent],
+  imports: [DatePipe, AppIconComponent, PasswordSettingsComponent, ListenBrainzSettingsComponent],
   templateUrl: './account.component.html',
   styleUrl: './account.component.scss',
 })

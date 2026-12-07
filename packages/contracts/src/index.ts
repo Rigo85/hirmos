@@ -585,3 +585,10 @@ export interface BackupStatusResponse {
   lastSuccess: { verifiedAt: string; snapshotAt: string; bytes: number; durationMs: number } | null;
 }
 export * from './offline-listens.js';
+
+/** External listening is opt-in; credentials never occur in a status response. */
+export const listenBrainzConnectSchema = z.object({token:z.string().trim().min(16).max(256).regex(/^[a-zA-Z0-9-]+$/),consent:z.literal(true)}).strict();
+export interface ListenBrainzStatus {
+  connected:boolean;username:string|null;enabledAt:string|null;suspended:boolean;
+  pending:number;sent:number;held:number;lastError:string|null;
+}

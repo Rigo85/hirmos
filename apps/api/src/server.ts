@@ -1,3 +1,4 @@
+import {createListenBrainzRuntime} from './scrobbling/listenbrainz-runtime.js';
 import { PostgresAuthRepository } from './auth/auth-repository.js';
 import { AccountService } from './auth/account-service.js';
 import { PostgresAccountRepository } from './auth/account-repository.js';
@@ -128,7 +129,9 @@ const playbackService = database
 const catalogSync = musicSourceService
   ? new CatalogSyncCoordinator(musicSourceService)
   : undefined;
+const listenBrainz=database&&config.DATA_ENCRYPTION_KEY?createListenBrainzRuntime(database,config.DATA_ENCRYPTION_KEY,event=>console.info(JSON.stringify({scrobbling:event}))):null;
 const app = await buildApp({
+  listenBrainz:listenBrainz?.service,
   config,
   authService,
   accountService,
@@ -200,6 +203,7 @@ async function shutdown(signal: string): Promise<void> {
         () => imageWarmWorker?.stop(), () => metadataWarmWorker?.stop(),
         () => topSongsWorker?.stop(), () => outboxWorker?.stop(),
         () => enrichment?.worker.stop(),
+        () => listenBrainz?.worker.stop(),
         () => playbackActivityProjector?.stop(),
         () => io.drain(),
         () => new Promise<void>(resolve => { io.close(() => resolve()); }),
@@ -219,6 +223,7 @@ process.once('SIGTERM', () => void shutdown('SIGTERM'));
 try {
   await app.listen({ host: config.HOST, port: config.PORT });
   playbackActivityProjector?.start();
+  listenBrainz?.worker.start();
   catalogSyncWorker?.start();
   cacheMaintenanceWorker?.start();
   lyricsCacheBackfillWorker?.start();
