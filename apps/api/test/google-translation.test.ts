@@ -3,6 +3,12 @@ import {GoogleTranslationProvider} from '../src/metadata/enrichment/google-trans
 const key='x'.repeat(40), ok=()=>Response.json({data:{translations:[{translatedText:'English biography',model:'nmt'}]}});
 const options=()=>({deadlineAt:Date.now()+10000,beforeAttempt:vi.fn(async()=>{})});
 describe('Google biography translation',()=>{
+ it('maps Bokmål to Basic NMT Norwegian without switching models or detecting the language',async()=>{
+  const net=vi.fn<typeof fetch>(async()=>ok()),provider=new GoogleTranslationProvider(key,net);
+  expect(provider.supportsLanguage('nb')).toBe(true);expect(provider.supportsLanguage('nn')).toBe(false);
+  await provider.translate('Norsk tekst','nb','en',options());
+  expect(JSON.parse(String(net.mock.calls[0]![1]?.body))).toEqual({q:['Norsk tekst'],source:'no',target:'en',format:'text',model:'nmt'});
+ });
  it('uses explicit NMT, text and a private header; reserves each dispatched attempt',async()=>{
   const net=vi.fn<typeof fetch>().mockResolvedValueOnce(new Response('{}',{status:503})).mockImplementation(async()=>ok());
   const opt=options();expect(await new GoogleTranslationProvider(key,net).translate('Ελληνικά','el','en',opt)).toBe('English biography');

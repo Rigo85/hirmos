@@ -9,7 +9,7 @@ const logger={info:vi.fn(),warn:vi.fn()};
 afterEach(()=>{vi.useRealTimers();vi.clearAllMocks();});
 it('maintenance waits for an active inventory and stops before deleting objects',async()=>{
   let finish!:(refs:Set<string>)=>void;
-  const repo={referencedHashes:()=>new Promise<Set<string>>(resolve=>finish=resolve),withMaintenance:vi.fn()};
+  const repo={pruneExpiredMetadataBackups:async()=>0,referencedHashes:()=>new Promise<Set<string>>(resolve=>finish=resolve),withMaintenance:vi.fn()};
   const store={inventory:async function*(){yield {hash:'synthetic',byteLength:1};}};
   const worker=new CacheMaintenanceWorker(repo as never,store as never,logger as never,100);
   const running=worker.run();let stopped=false;const stop=worker.stop().then(()=>{stopped=true;});

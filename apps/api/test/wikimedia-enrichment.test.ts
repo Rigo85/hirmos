@@ -196,4 +196,15 @@ describe('ListenBrainz related acquisition',()=>{
   const result=await new WikimediaMetadataProvider(fetcher(e,{...summary(),lang:'el',wikibase_item:'Q999'}),undefined,translator).observe(input);
   expect(result[0]).toMatchObject({result:{status:'unresolved'}});expect(translator.translate).not.toHaveBeenCalled();
  });
+ it.each([['nb','Q123','found'],['nb','Q999','unresolved'],['de','Q123','failed']])('checks Norwegian project mapping and identity (%s/%s)',async(lang,qid,status)=>{
+  const e=entity();e.entities.Q123.sitelinks={nowiki:{title:'Example'}} as never;
+  const input=request();input.capabilities=['biography'];input.languages=['en'];
+  const norwegian={supportsLanguage:(l:string)=>['no','nb'].includes(l),translate:vi.fn(async()=>({text:'English biography',translation:{provider:'google-translate',providerName:'Google Translate',providerUrl:'https://translate.google.com/',sourceLanguage:'nb',targetLanguage:'en' as const,translatedAt:new Date().toISOString(),sourceHash:'b'.repeat(64)}}))};
+  const result=await new WikimediaMetadataProvider(fetcher(e,{...summary(),lang,wikibase_item:qid}),undefined,norwegian).observe(input);
+  expect(result[0]).toMatchObject({result:{status}});
+  if(status==='found'){
+    expect(norwegian.translate).toHaveBeenCalledWith(expect.objectContaining({language:'nb',url:expect.stringContaining('https://no.wikipedia.org/')}),expect.anything());
+    validateObservation(result[0]!,'wikimedia');
+  }else expect(norwegian.translate).not.toHaveBeenCalled();
+ });
  });

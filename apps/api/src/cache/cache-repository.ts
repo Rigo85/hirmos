@@ -27,6 +27,29 @@ export interface CacheEvictionCandidate extends CachedObjectEntry {
 export class CacheRepository {
   public constructor(private readonly db: Database) {}
 
+  /** Expired rollback JSON is no longer restorable. Never alter the current
+   * selection, its revision or an operator's publication hold. Row locks share
+   * the publishers/restorers' serialization; busy rows wait for a later run. */
+  public async pruneExpiredMetadataBackups(limit = 500): Promise<number> {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 2_000) throw new Error('Invalid backup cleanup limit');
+    if (!this.db.transaction) throw new Error('Backup cleanup requires database transactions');
+    return this.db.transaction(async db => {
+      await db.query("SET LOCAL statement_timeout = '5s'");
+      await db.query("SET LOCAL lock_timeout = '1s'");
+      const result = await db.query(`WITH expired AS MATERIALIZED (
+        SELECT source_id, remote_artist_id, capability FROM metadata_enrichment_selections
+        WHERE previous_until <= clock_timestamp()
+        ORDER BY previous_until, source_id, remote_artist_id, capability
+        LIMIT $1 FOR UPDATE SKIP LOCKED
+      ) UPDATE metadata_enrichment_selections s
+        SET previous = NULL, previous_identity_hash = NULL, previous_until = NULL
+        FROM expired e
+        WHERE s.source_id = e.source_id AND s.remote_artist_id = e.remote_artist_id
+          AND s.capability = e.capability AND s.previous_until <= clock_timestamp()`, [limit]);
+      return result.rowCount ?? 0;
+    });
+  }
+
   /** Publishers share a lock; GC/eviction is exclusive, including filesystem IO. */
   public async withObjectMutation<T>(operation: (repository: CacheRepository) => Promise<T>): Promise<T> {
     return this.withObjectLock(false, operation);

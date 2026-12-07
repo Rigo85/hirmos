@@ -64,15 +64,20 @@ export class WikimediaMetadataProvider implements MetadataProvider {
     for(const language of [...originalLanguages,...fallbackLanguages]){
       const page=entity.sitelinks[`${language}wiki`];if(!page)continue;
       const parsed=summarySchema.safeParse(await this.get(`https://${language}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(page.title)}`,'artist-biography',request));
-      if(!parsed.success||parsed.data.lang!==language)throw new MetadataRequestError('invalid_response');
+      if(!parsed.success)throw new MetadataRequestError('invalid_response',null,'wikipedia_summary_schema');
+      // The Norwegian Wikipedia project is "no", but its REST summaries
+      // declare Bokmål ("nb"). This is a known project/content-code mapping,
+      // not permission to accept unrelated languages or redirected identities.
+      if(parsed.data.lang!==language&&!(language==='no'&&parsed.data.lang==='nb'))
+        throw new MetadataRequestError('invalid_response',null,'wikipedia_summary_language');
       if(parsed.data.wikibase_item!==entity.id)return {capability:'biography',result:{status:'unresolved',reason:'link_redirect'}};
       const summary=parsed.data;
       if(summary.type==='disambiguation')return {capability:'biography',result:{status:'unresolved',reason:'ambiguous'}};
-      if(summary.type!=='standard')throw new MetadataRequestError('invalid_response');
+      if(summary.type!=='standard')throw new MetadataRequestError('invalid_response',null,'wikipedia_summary_type');
       if(!summary.extract.trim())continue;
       const url=new URL(`https://${language}.wikipedia.org/w/index.php`);
       url.search=new URLSearchParams({title:summary.title,oldid:summary.revision}).toString();
-      const translated=!originalLanguages.includes(language)?await this.translator!.translate({entityId:entity.id,language,
+      const translated=!originalLanguages.includes(language)?await this.translator!.translate({entityId:entity.id,language:summary.lang,
         title:summary.title,revision:summary.revision,url:url.href,text:summary.extract.trim()},request):null;
       const observation:MetadataObservation={capability:'biography',result:{status:'found',value:{text:translated?.text??summary.extract.trim(),
         language:translated?'en':language,url:url.href,...(translated?{translation:translated.translation}:{})},

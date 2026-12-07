@@ -11,6 +11,7 @@ import { CacheRepository } from '../apps/api/dist/cache/cache-repository.js';
 import { ObjectStore } from '../apps/api/dist/cache/object-store.js';
 import { CacheMaintenanceWorker } from '../apps/api/dist/cache/cache-maintenance-worker.js';
 import { ImageCacheService } from '../apps/api/dist/cache/image-cache-service.js';
+import { EnrichmentRepository } from '../apps/api/dist/metadata/enrichment/enrichment-repository.js';
 
 const url = new URL(process.env.HIRMOS_TEST_DATABASE_URL ?? '');
 assert.ok(['localhost', '127.0.0.1'].includes(url.hostname) && ['/hirmos_core_test','/hirmos_metadata_test'].includes(url.pathname));
@@ -39,6 +40,55 @@ try {
   const logger = { info: data => reports.push(data), warn: data => warnings.push(data) };
   const worker = new CacheMaintenanceWorker(repo, store, logger, 100000);
   const run = async () => { await worker.run(); assert.equal(warnings.length, 0); };
+  // Exercise the real SQL and restore operation, including competing writers.
+  const identity = 'a'.repeat(64);
+  await db.query("INSERT INTO catalog_artists(source_id,remote_artist_id,name) VALUES($1,'backup-test','Backup test')", [source]);
+  await db.query("INSERT INTO metadata_enrichment_targets(source_id,remote_artist_id,context,identity_hash) VALUES($1,'backup-test','{}',$2)", [source, identity]);
+  const selected = { value: { text: 'Current biography', language: 'en' } };
+  const previous = { value: { text: 'Previous biography', language: 'en' } };
+  for (const field of ['biography', 'image', 'genres', 'related', 'popular']) {
+    await db.query(`INSERT INTO metadata_enrichment_selections
+      (source_id,remote_artist_id,capability,identity_hash,selected,previous,previous_identity_hash,previous_until,publication_paused)
+      VALUES($1,'backup-test',$2,$3,$4,$5,$3,now()-interval '1 day',true)`,
+    [source, field, identity, selected, previous]);
+  }
+  await db.query("UPDATE metadata_enrichment_selections SET previous_until=now()+interval '1 day' WHERE capability='biography'");
+  const snapshot = () => db.query(`SELECT capability,revision,identity_hash,selected,published_at,publication_paused
+    FROM metadata_enrichment_selections ORDER BY capability`).then(r => r.rows);
+  const stable = await snapshot();
+  assert.equal(await repo.pruneExpiredMetadataBackups(2), 2);
+  assert.equal(await repo.pruneExpiredMetadataBackups(2), 2);
+  assert.equal(await repo.pruneExpiredMetadataBackups(2), 0);
+  assert.deepEqual(await snapshot(), stable);
+  assert.equal((await db.query('SELECT count(*)::int n FROM metadata_enrichment_selections WHERE previous IS NOT NULL')).rows[0].n, 1);
+  assert.equal(await new EnrichmentRepository(db).restoreBiography({sourceId:source,artistId:'backup-test'}, '1', '1'), true);
+  assert.deepEqual((await db.query("SELECT selected FROM metadata_enrichment_selections WHERE capability='biography'")).rows[0].selected, previous);
+  pass('bounded cleanup removes only expired backups of all fields; valid rollback and publication holds survive');
+
+  const other = new pg.Client({ connectionString: url.href });
+  await other.connect();
+  try {
+    await other.query('BEGIN');
+    await other.query("UPDATE metadata_enrichment_selections SET previous=$1,previous_identity_hash=$2,previous_until=now()-interval '1 day' WHERE capability='popular'", [previous, identity]);
+    // An in-flight publisher owns the row, so maintenance must not wait or prune it.
+    assert.equal(await repo.pruneExpiredMetadataBackups(), 0);
+    await other.query("UPDATE metadata_enrichment_selections SET previous_until=now()+interval '30 days' WHERE capability='popular'");
+    await other.query('COMMIT');
+    assert.equal(await repo.pruneExpiredMetadataBackups(), 0);
+    await db.query("UPDATE metadata_enrichment_selections SET previous_until=now()-interval '1 day' WHERE capability='popular'");
+    await other.query('BEGIN');
+    await other.query("SELECT 1 FROM metadata_enrichment_selections WHERE capability='popular' FOR UPDATE");
+    assert.equal(await repo.pruneExpiredMetadataBackups(), 0);
+    await other.query('COMMIT');
+    await run();
+    assert.equal(reports.at(-1).expiredMetadataBackups, 1);
+    await run();
+    assert.equal(reports.at(-1).expiredMetadataBackups, 0);
+    pass('concurrent publication survives cleanup; locked expired rows are collected on the next daily run');
+  } finally {
+    await other.query('ROLLBACK');
+    await other.end();
+  }
   const age = () => db.query("UPDATE cache_object_gc SET first_unreferenced_at=now()-interval '8 days'");
   const exists = path => stat(join(root, path)).then(() => true, e => { if (e.code === 'ENOENT') return false; throw e; });
   const cache = new ImageCacheService(repo, store, 1);

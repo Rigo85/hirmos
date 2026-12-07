@@ -895,6 +895,14 @@ Los temporales cuentan para cuota pero no se borran ciegamente; letras vigentes
 y miniaturas protegidas no se expulsan para cumplirla. Los backups mantienen
 sus letras referenciadas mientras copian el snapshot.
 
+El mantenimiento diario de caché también elimina, en lotes de hasta 500 filas,
+los respaldos JSON de selecciones de metadata cuyo plazo de restauración venció.
+Conserva la selección actual, su revisión y cualquier pausa administrativa;
+omite filas bloqueadas por una publicación/restauración concurrente. No cambia
+la protección ni los plazos del recolector de archivos. Se verifica con
+`node scripts/test-cache-lifecycle.mjs` en la base de pruebas aislada indicada
+por `HIRMOS_TEST_DATABASE_URL`.
+
 La revalidación de imágenes requiere migración `0023`. Una foto se comprueba
 de nuevo a los 30 días; los avatares genéricos reconocidos por hash usan plazos
 de 1, 2, 4 y 7 días, con jitter. No se reconoce cualquier placeholder ni se

@@ -43,6 +43,7 @@ export class CacheMaintenanceWorker {
 
   private async performRun(): Promise<void> {
     try {
+      const expiredMetadataBackups = await this.repository.pruneExpiredMetadataBackups();
       const references = await this.repository.referencedHashes();
       const orphans: InventoryObject[] = [];
       let bytes = 0;
@@ -110,6 +111,7 @@ export class CacheMaintenanceWorker {
       this.logger.info({
         cacheBytes: bytes,
         cacheQuotaBytes: this.quotaBytes,
+        expiredMetadataBackups,
         removedObjects,
         removedBytes,
         orphanCandidates: orphans.length,

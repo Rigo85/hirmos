@@ -17,7 +17,7 @@ export class GoogleTranslationProvider implements TextTranslationProvider {
     if(!/^[A-Za-z0-9_-]{30,200}$/.test(key))throw Error('Invalid translation credential file');
     this.credentialRevision=createHash('sha256').update(key).digest('hex').slice(0,24);
   }
-  supportsLanguage(language:string){return languages.has(language);}
+  supportsLanguage(language:string){return language==='nb'||languages.has(language);}
   async translate(text:string,source:string,target:'en',options:Parameters<TextTranslationProvider['translate']>[3]):Promise<string>{
     options.signal?.throwIfAborted();
     if(!this.supportsLanguage(source)||target!=='en')throw new MetadataRequestError('configuration',null,'translation_language');
@@ -42,7 +42,8 @@ export class GoogleTranslationProvider implements TextTranslationProvider {
         return new Response(Buffer.concat(chunks),{status:result.status,headers:result.headers});
       },new URL('https://translation.googleapis.com/language/translate/v2'),{
         method:'POST',redirect:'manual',headers:{'content-type':'application/json','x-goog-api-key':this.key,accept:'application/json'},
-        body:JSON.stringify({q:[text],source,target,format:'text',model:'nmt'}),
+        // Basic NMT uses "no"; durable source provenance keeps Wikipedia's "nb".
+        body:JSON.stringify({q:[text],source:source==='nb'?'no':source,target,format:'text',model:'nmt'}),
       },{provider:this.id,operation:'translate-biography',attemptTimeoutMs:Math.min(5000,remaining),totalTimeoutMs:remaining,
         maxAttempts:2,readOnlyPost:true,signal:options.signal,telemetry:this.telemetry});
       const body=await response.text();let json:unknown;
