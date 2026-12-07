@@ -17,7 +17,7 @@ import {artistImageLoader} from './artist-image-loader.js';
 import type {EnrichmentScope} from './enrichment-jobs.js';
 import {MusicBrainzLinksProvider} from './musicbrainz-links-provider.js';
 import {ReviewNotificationWorker,type ReportDelivery} from './review-notifications.js';
-import {RecordingCorrespondenceService} from './recording-correspondence-service.js';
+import {RecordingScan} from './recording-scan.js';
 import {RelatedClosingPass} from './related-closing-pass.js';
 import {enrichmentContextKey} from './enrichment-repository.js';
 import {biographyLanguages} from './biography-policy.js';
@@ -55,8 +55,7 @@ export function createEnrichmentRuntime(db:Database,store:ObjectStore,options:{
   },{revision,normalizedArtistUnions:true,identityRetryHours:options.identityRetryHours,providerOrder:['musicbrainz-links','wikimedia','wikipedia-translation'],identityProviders:['musicbrainz-identity'],imageProviderOrder:['musicbrainz-links','wikimedia'],popularProviderOrder:['listenbrainz'],
     relatedProviderOrder:['listenbrainz-related'],genreRules:[{provider:'musicbrainz',baseWeight:20,voteWeight:3,maxWeight:80}]},
   options.observe,{store,load:artistImageLoader(async()=>{throw Error('Source enrichment is not enabled by this policy');},
-    new Map([['wikimedia',wikimediaImageHosts],['musicbrainz-resolved',wikimediaImageHosts],['musicbrainz-links',wikimediaImageHosts]]),telemetry)},options.scope,
-    new RecordingCorrespondenceService(db,sql));
+    new Map([['wikimedia',wikimediaImageHosts],['musicbrainz-resolved',wikimediaImageHosts],['musicbrainz-links',wikimediaImageHosts]]),telemetry)},options.scope);
   // Independent services make progress while another service waits/retries.
   // SQL leases still prevent duplicate jobs across workers/processes.
   const closing=new RelatedClosingPass(db,revision,enrichmentContextKey(biographyLanguages,'US'),['listenbrainz-related'],options.scope,options.observe);
@@ -66,10 +65,13 @@ export function createEnrichmentRuntime(db:Database,store:ObjectStore,options:{
       runNext:async(id,signal)=>{const worked=await coordinator.runNext(id,signal,group);
         if(!worked&&group.includes('musicbrainz-identity'))await closing.run(signal);return worked;
       }},options.observe,0,group.includes('musicbrainz-identity')||group.includes('listenbrainz')?60000:3600000));
+  const recordingScan=new RecordingScan(db,sql,revision,options.scope,options.observe);
+  const recordingWorker=new EnrichmentWorker(recordingScan,options.observe,0,60000);
+  workers.push(recordingWorker);
   const reports=options.reportDelivery?new ReviewNotificationWorker(db,options.reportDelivery,options.observe):undefined;
   const worker={start:()=>{workers.forEach(w=>w.start());reports?.start();},wake:()=>workers.forEach(w=>w.wake()),
     stop:async()=>{await Promise.all([...workers.map(w=>w.stop()),reports?.stop()]);await sql?.close();}};
-  return {coordinator,reader:new PublishedArtistReader(db,store,revision),
+  return {coordinator,recordingWorker,reader:new PublishedArtistReader(db,store,revision),
     refresh:new EnrichmentRefreshControl(db,options.scope,()=>worker.wake()),worker,
-    afterCatalogSync:async()=>{await coordinator.enqueueDue(providers.map(p=>p.id));worker.wake();}};
+    afterCatalogSync:async()=>{recordingWorker.wake(true);await coordinator.enqueueDue(providers.map(p=>p.id));worker.wake();}};
 }

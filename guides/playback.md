@@ -62,7 +62,9 @@ El servidor valida la cuenta y guarda el token cifrado, sin devolverlo al client
 | Repetición de la canción | Nueva ejecución, con su propio umbral. |
 
 No espera al final del tema ni envía `playing_now`. El payload conserva
-artista/título/álbum/duración y fecha, sin inferir un MBID desde Populares.
+artista/título/álbum/duración y fecha. Incluye `recording_mbid` cuando existe una
+identidad única y vigente del archivo, sin inferirla desde Populares. Si no existe,
+se envían los nombres; no se reescriben ni reenvían escuchas antiguas.
 Una outbox PostgreSQL comparte el limitador LB de al menos 1,5 s y admite hasta ocho
 intentos en 24 h para fallos recuperables. No reintenta autorización ni datos
 inválidos; las entregas retenidas aparecen en la cuenta. No hay editor ni reenvío

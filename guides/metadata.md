@@ -104,6 +104,24 @@ sobre una revisión nueva. La reversión conserva una selección anterior durant
 acotados, sin cambiar la selección actual. Esto no acredita renovación: una prueba
 «desde cero» debe excluir enriquecimiento heredado y mantener el catálogo.
 
+## Identidad de grabaciones y escuchas
+
+En modo independiente, después de sincronizar el catálogo se programa un pase
+SQL de correspondencias para los artistas con entradas nuevas o modificadas.
+También se reconcilia cada minuto para recoger nuevas identidades o generaciones
+MusicBrainz. No depende de Populares. Una entrada sin cambios no vuelve a recorrer
+el repertorio; el primer pase cubre el catálogo identificado existente.
+
+La tarea durable conserva firma, generación, estado y error en
+`metadata_recording_scans`. Respeta pausas de identidad y revisiones manuales.
+Las coincidencias ambiguas quedan documentadas, sin asignar un MBID arbitrario.
+Seis intentos técnicos con espera exponencial; al agotarse, revisar `last_error`.
+
+Las escuchas nuevas pueden incluir `recording_mbid` cuando Hirmos dispone de
+una identidad única y vigente del archivo. Sin ella, se envían los nombres como
+antes. No se consulta MusicBrainz durante la reproducción, no se toma la identidad
+de una selección aproximada de Populares y no se reenvían escuchas antiguas.
+
 ## Refresco y diagnóstico
 
 La sincronización de catálogo y el barrido planifican trabajo durable. Cambios
@@ -131,3 +149,7 @@ node scripts/review-artist-unions.mjs resume ARTIST_ID PROVIDER
 no debe ejecutarse como un buscador sin revisar sus entradas. Las correcciones de
 identidad necesitan revisión con contexto esperado, evidencia e ID idempotente.
 El actualizador de la copia MusicBrainz sigue siendo un componente pendiente.
+
+After recording discovery, a durable local reselection request survives concurrent
+Populares work. It reuses valid cached ranking evidence without forcing a provider
+request, while preserving manual refresh requests, pauses and retry backoff.

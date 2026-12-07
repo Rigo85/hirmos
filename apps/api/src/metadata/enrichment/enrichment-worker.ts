@@ -33,7 +33,8 @@ export class EnrichmentWorker {
     await this.active;
   }
 
-  public wake():void {
+  public wake(enqueue=false):void {
+    if(enqueue)this.lastEnqueueAt=null;
     if(!this.controller)return;
     if(this.active){this.wakeRequested=true;return;}
     if(this.timer)clearTimeout(this.timer);

@@ -1,3 +1,4 @@
+import {listenRecordingMetadata} from './recording-metadata.js';
 import { randomUUID } from 'node:crypto';
 import type { Database } from '../db/database.js';
 import type { ListenBrainzStatus } from '@hirmos/contracts';
@@ -13,19 +14,22 @@ export async function captureListen(db: Pick<Database,'query'>, input: {
     JOIN users u ON u.id=c.user_id WHERE c.user_id=$1 AND c.disconnected_at IS NULL
     AND NOT c.suspended AND u.disabled_at IS NULL AND c.enabled_at<=$2 FOR SHARE OF c`,[input.userId,input.startedAt])).rows[0];
   if (!connection) return;
+  const existing=(await db.query(`SELECT 1 FROM listenbrainz_listens WHERE connection_id=$1 AND origin=$2 AND execution_id=$3`,
+    [connection.id,input.origin,input.executionId])).rowCount;
+  const recording=existing?{}:await listenRecordingMetadata(db,input.sourceId,input.trackId);
   await db.query(`INSERT INTO listenbrainz_listens(connection_id,origin,execution_id,started_at,heard_ms,threshold_ms,payload)
     SELECT $1,$2,$3,$4,$5,LEAST(ceil(t.duration_ms/2.0)::int,240000),
       jsonb_build_object('listen_type',CASE WHEN $2='offline' THEN 'import' ELSE 'single' END,'payload',jsonb_build_array(jsonb_build_object(
         'listened_at',floor(extract(epoch FROM $4::timestamptz))::bigint,
         'track_metadata',jsonb_build_object('artist_name',t.artist_name,'track_name',t.title,
-          'release_name',t.album_name,'additional_info',jsonb_build_object('duration_ms',t.duration_ms,'submission_client','Hirmos')))))
+          'release_name',t.album_name,'additional_info',jsonb_build_object('duration_ms',t.duration_ms,'submission_client','Hirmos') || $8::jsonb))))
     FROM catalog_tracks t JOIN music_sources s ON s.id=t.source_id
     WHERE t.source_id=$6 AND t.remote_track_id=$7 AND s.enabled AND t.duration_ms>0
       AND length(btrim(t.title))>0 AND length(btrim(t.artist_name))>0
     ON CONFLICT(connection_id,origin,execution_id) DO UPDATE
       SET heard_ms=LEAST(86400000,listenbrainz_listens.heard_ms+EXCLUDED.heard_ms)
       WHERE listenbrainz_listens.state='collecting'`,
-    [connection.id,input.origin,input.executionId,input.startedAt,Math.round(input.heardMs),input.sourceId,input.trackId]);
+    [connection.id,input.origin,input.executionId,input.startedAt,Math.round(input.heardMs),input.sourceId,input.trackId,JSON.stringify(recording)]);
   await db.query(`UPDATE listenbrainz_listens SET state='pending',eligible_at=clock_timestamp()
     WHERE connection_id=$1 AND origin=$2 AND execution_id=$3 AND state='collecting' AND heard_ms>=threshold_ms`,
     [connection.id,input.origin,input.executionId]);

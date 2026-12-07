@@ -115,6 +115,23 @@ export class EnrichmentCoordinator {
         if(staged){await this.owned(prepared,job,tx=>staged.apply(tx,()=>new EnrichmentJobs(transactionDatabase(tx)).renew(job)),false,true);
           prepared=await prepareArtist(this.db,job.sourceId,job.artistId,this.policy.revision);}
       }
+      if(job.reselectRequest&&!job.refreshRequest&&job.failures===0&&configuration.capabilities.includes('popular')
+        &&this.policy.popularProviderOrder?.includes(job.provider)){
+        const popular=await this.owned(prepared,job,async tx=>{
+          const local=transactionDatabase(tx);
+          const result=await new PopularRepository(local).reselectCached(prepared!,this.key,this.policy.popularProviderOrder!);
+          // A newer marker remains pending; provider deadlines and backoff are
+          // not renewed by this local publication. Due fetching uses its sweep.
+          if(result!=='retained')await new EnrichmentJobs(local).finish(job,null,null);
+          return result;
+        },true);
+        if(popular!=='retained'){
+          this.emit({outcome:'reselected',provider:job.provider,elapsedMs:Date.now()-started,popular});
+          return true;
+        }
+        // No reusable publication (e.g. a changed artist identity): preserve the
+        // normal provider work. begin() still decides whether fetching is due.
+      }
       const identityEnabled=this.policy.identityProviders?.includes(job.provider)===true&&configuration.capabilities.includes('identity');
       const provider=await this.providerFor(job.sourceId,job.provider);
       const localSql=provider.execution==='local-sql';
@@ -142,7 +159,13 @@ export class EnrichmentCoordinator {
         return result;
       });
       if (!tickets.length) {
-        if(!hasPending)await this.owned(prepared,job,async tx=>new ReviewReports(transactionDatabase(tx)).reuse(job));
+        if(!hasPending)await this.owned(prepared,job,async tx=>{
+          await new ReviewReports(transactionDatabase(tx)).reuse(job);
+          // Recording discovery can finish after a ranking was fetched. Reselect
+          // its valid evidence without another HTTP request or renewed timestamps.
+          if(configuration.capabilities.includes('popular')&&this.policy.popularProviderOrder?.includes(job.provider))
+            await new PopularRepository(transactionDatabase(tx)).reselectCached(prepared!,this.key,this.policy.popularProviderOrder);
+        });
         await jobs.finish(job,hasPending?Date.now()+15000:null,hasPending?'pending_attempt':null);
         await new ReviewReports(this.db).closeReady();
         this.emit({outcome:hasPending?'deferred':'not_due',provider:job.provider,elapsedMs:Date.now()-started});

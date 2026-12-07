@@ -5,7 +5,7 @@ import {recordingCatalogColumns,recordingFingerprint,RecordingIdentityRepository
 import {discoverRecordingCorrespondences} from './musicbrainz-recording-correspondence.js';
 import {MusicBrainzSqlError,type MusicBrainzSqlReader} from './musicbrainz-sql-session.js';
 import {recordingCorrespondencePolicy} from './recording-correspondence-policy.js';
-export interface RecordingPreparation {apply(tx:Pick<Database,'query'>,heartbeat?:()=>Promise<void>):Promise<void>}
+export interface RecordingPreparation {generation?:string;apply(tx:Pick<Database,'query'>,heartbeat?:()=>Promise<void>):Promise<void>}
 export interface RecordingCorrespondences {prepare(p:PreparedArtist,signal:AbortSignal,progress:()=>void):Promise<RecordingPreparation|null>}
 const automaticPrefix='automatic:recording-consensus:';
 const isAutomatic=(s:string)=>s.startsWith(automaticPrefix)||s.startsWith('automatic:release-consensus:');
@@ -27,7 +27,7 @@ export class RecordingCorrespondenceService implements RecordingCorrespondences 
    tracks.map(t=>({id:t.remote_track_id,title:t.title,album:t.album_name,durationMs:t.duration_ms,artistNames:[p.context.name,...p.context.aliases,t.artist_name],trackNumber:t.track_number,discNumber:t.disc_number})),signal,progress);
   const document={...result,identity,input:tracks.map(t=>({trackId:t.remote_track_id,fingerprint:recordingFingerprint(t)}))};
   const encoded=JSON.stringify(document),sha=createHash('sha256').update(encoded).digest('hex');
-  return {apply:async(tx,heartbeat)=>{
+  return {generation:result.generation,apply:async(tx,heartbeat)=>{
    signal.throwIfAborted();const db=transactionDatabase(tx);
    let current=await prepareArtist(db,p.sourceId,p.artistId,p.context.selectionRevision);
    if(current.revision!==p.revision)throw new CatalogContextChanged();

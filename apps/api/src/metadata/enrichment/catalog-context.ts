@@ -37,6 +37,28 @@ export function transactionDatabase(tx: Tx): Database {
 export async function prepareArtist(db: Database, sourceId: string, requestedId: string, selectionRevision: string): Promise<PreparedArtist> {
   if (!selectionRevision || selectionRevision.length>200) throw new Error('Invalid metadata policy revision');
   return catalogTransaction(db,sourceId,null,async(tx,epoch)=>{
+    const context=await readArtistContext(tx,sourceId,requestedId,selectionRevision,epoch);
+    const identity={preferredId:context.preferredId};
+    const repo=new EnrichmentRepository(transactionDatabase(tx));
+    const target={sourceId,artistId:identity.preferredId};
+    const current=await repo.target(target);
+    const revision=await repo.synchronizeContext(context,current?.revision??null);
+    if (!revision) throw new CatalogContextChanged();
+    // Return the normalized, revision-fenced server context.
+    const captured=await repo.target(target);
+    if(!captured||captured.revision!==revision)throw new CatalogContextChanged();
+    return {...target,epoch,revision,context:captured.context};
+  });
+}
+
+/** Only create/use this facade for one captured context; it never holds a lock over HTTP. */
+export function guardedDatabase(db: Database, prepared: PreparedArtist): Database {
+  return {query:db.query,close:async()=>{},transaction:operation=>catalogTransaction(db,prepared.sourceId,prepared.epoch,
+    tx=>operation(tx))};
+}
+
+/** Read current identity without publishing a target. Caller holds the catalog guard. */
+export async function readArtistContext(tx:Tx,sourceId:string,requestedId:string,selectionRevision:string,epoch:string):Promise<ArtistContext>{
     const catalog=new CatalogRepository(transactionDatabase(tx));
     const identity=await catalog.artistIdentity(sourceId,requestedId);
     const artists=(await tx.query<{remote_artist_id:string;name:string;musicbrainz_artist_id:string|null;missing_since:Date|null}>(
@@ -64,20 +86,5 @@ export async function prepareArtist(db: Database, sourceId: string, requestedId:
       }))};
     context.inputRevision=(await tx.query<{revision:string}>(`SELECT md5(COALESCE(jsonb_agg(jsonb_build_array(id,COALESCE(r.revision,0)) ORDER BY id),'[]'::jsonb)::text) revision
       FROM unnest($2::text[]) ids(id) LEFT JOIN metadata_artist_input_revisions r ON r.source_id=$1 AND r.remote_artist_id=id`,[sourceId,identity.memberIds])).rows[0]!.revision;
-    const repo=new EnrichmentRepository(transactionDatabase(tx));
-    const target={sourceId,artistId:identity.preferredId};
-    const current=await repo.target(target);
-    const revision=await repo.synchronizeContext(context,current?.revision??null);
-    if (!revision) throw new CatalogContextChanged();
-    // Return the normalized, revision-fenced server context.
-    const captured=await repo.target(target);
-    if(!captured||captured.revision!==revision)throw new CatalogContextChanged();
-    return {...target,epoch,revision,context:captured.context};
-  });
-}
-
-/** Only create/use this facade for one captured context; it never holds a lock over HTTP. */
-export function guardedDatabase(db: Database, prepared: PreparedArtist): Database {
-  return {query:db.query,close:async()=>{},transaction:operation=>catalogTransaction(db,prepared.sourceId,prepared.epoch,
-    tx=>operation(tx))};
+    return context;
 }

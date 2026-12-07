@@ -72,7 +72,8 @@
     "test:sql-identity-coordination": "npm run build:api && node scripts/test-sql-identity-coordination.mjs",
     "test:artist-groups:pg": "node scripts/test-artist-group-continuity.mjs",
     "test:normalized-unions:pg": "node scripts/test-normalized-artist-unions.mjs",
-    "test:artist-group-upgrade:pg": "node scripts/test-artist-group-upgrade.mjs"
+    "test:artist-group-upgrade:pg": "node scripts/test-artist-group-upgrade.mjs",
+    "test:recording-scans:pg": "node scripts/test-recording-scans.mjs"
   },
   "allowScripts": {
     "@parcel/watcher@2.6.0": true,
