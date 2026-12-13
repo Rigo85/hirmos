@@ -2,7 +2,7 @@ import type {Database} from '../../db/database.js';
 import type {ArtistContext,PopularRanking,RecordingCandidate} from './contracts.js';
 import {resolvePopularRecordings,type PopularChoice} from './recording-matcher.js';
 import {recordingCatalogColumns,recordingFingerprint,reviewedRecordingReferences,type RecordingCatalogRow} from './recording-identity-repository.js';
-import {resolvePopularSongs,compatibleSong,compatibleLocalSongVersion,localSongEdition,popularSongPolicy,type SongTrack} from './popular-song-matcher.js';
+import {resolvePopularSongs,compatibleSong,compatibleLocalSongVersion,localSongEdition,popularSongPolicy,sameResolvedWork,currentWorkSupportsSelection,type SongTrack} from './popular-song-matcher.js';
 import {songEvidence} from './popular-song-evidence.js';
 import {compatibleSongVersion} from './popular-song-policy.js';
 export interface RecordingProof {fingerprint:string;reviewId:string|null;
@@ -37,7 +37,7 @@ export async function resolveCatalogRanking(tx:Pick<Database,'query'>,context:Ar
     const ref=entriesByPosition.get(m.position)!.recording.reference;
     const proof=reviewedByTrack.get(m.localTrackId)?.find(r=>ref.kind==='external'
       ?r.reference.namespace===ref.value.namespace&&r.reference.id===ref.value.id
-      :m.choice?.songReference?JSON.stringify(r.songReference)===JSON.stringify(m.choice.songReference)
+      :m.choice?.songReference?sameResolvedWork(r.songReference,m.choice.songReference,evidence)
         :JSON.stringify([r.reference.namespace,r.reference.kind,r.reference.id])===m.choice?.key);
     proofs.set(m.localTrackId,{fingerprint:recordingFingerprint(t),reviewId:proof?.reviewId??null,
       ...(evidence.sha256?{versionSelection:{evidenceSha256:evidence.sha256,recording:entriesByPosition.get(m.position)!.recording}}:{}),
@@ -100,11 +100,12 @@ export async function validPopularIds(tx:Pick<Database,'query'>,context:ArtistCo
     const song=entry.proof.songSelection;
     if(song){const evidence=documents.get(song.evidenceSha256)!;
       if(![popularSongPolicy,'popular-library-song-v1','popular-library-song-v2','popular-library-song-v3'].includes(song.policy)||!evidence.sha256||JSON.stringify(song.identityEvidence)!==JSON.stringify(evidence.identityEvidence))return false;
-      return compatibleSong(context,song.recording,local,evidence);
+      return compatibleSong(context,song.recording,local,evidence)
+        &&(currentEvidence.sha256===evidence.sha256||currentWorkSupportsSelection(local,song.recording,currentEvidence));
     }
     return !entry.proof.reviewId||reviewed.some(r=>r.trackId===t.remote_track_id
       &&(r.reviewId===entry.proof!.reviewId||continuity.some(c=>c.prior===entry.proof!.reviewId&&c.current===r.reviewId))
-      &&(!entry.choice?.songReference||JSON.stringify(entry.choice.songReference)===JSON.stringify(r.songReference))
+      &&(!entry.choice?.songReference||sameResolvedWork(r.songReference,entry.choice.songReference,currentEvidence))
       &&(!entry.choice?.versionLabel||entry.choice.versionLabel===r.versionLabel));
   }).map(t=>t.remote_track_id));
 }

@@ -18,5 +18,16 @@ export async function listenRecordingMetadata(tx:Pick<Database,'query'>,sourceId
  const references=(await reviewedRecordingReferences(tx,context,[track])).filter(r=>r.reference.namespace==='musicbrainz');
  const ids=[...new Set(references.map(r=>r.reference.id))];
  // ISRC equivalence is useful for Populares, but does not select one canonical MBID.
- return ids.length===1&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(ids[0]!)?{recording_mbid:ids[0]}:{};
+ const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+ if(ids.length!==1||!uuid.test(ids[0]!))return {};
+ const id=ids[0]!;
+ // Authority still comes from the current review. No replica access during playback.
+ const scan=(await tx.query<{fresh:boolean;exception:boolean;successor:string|null}>(`SELECT
+   completed_key IS NOT DISTINCT FROM wanted_key AND last_error IS NULL fresh,
+   listen_gid_exceptions ? $3 exception,listen_gid_exceptions ->> $3 successor
+   FROM metadata_recording_scans WHERE source_id=$1 AND remote_artist_id=$2`,
+  [sourceId,context.preferredId,id.toLowerCase()])).rows[0];
+ if(scan&&!scan.fresh)return {};
+ if(!scan?.exception)return {recording_mbid:id};
+ return scan.successor&&uuid.test(scan.successor)?{recording_mbid:scan.successor}:{};
 }

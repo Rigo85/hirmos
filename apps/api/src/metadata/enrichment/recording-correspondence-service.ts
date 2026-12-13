@@ -5,10 +5,19 @@ import {recordingCatalogColumns,recordingFingerprint,RecordingIdentityRepository
 import {discoverRecordingCorrespondences} from './musicbrainz-recording-correspondence.js';
 import {MusicBrainzSqlError,type MusicBrainzSqlReader} from './musicbrainz-sql-session.js';
 import {recordingCorrespondencePolicy} from './recording-correspondence-policy.js';
-export interface RecordingPreparation {generation?:string;apply(tx:Pick<Database,'query'>,heartbeat?:()=>Promise<void>):Promise<void>}
+export interface RecordingPreparation {generation?:string;listenGidExceptions?:Record<string,string|null>;apply(tx:Pick<Database,'query'>,heartbeat?:()=>Promise<void>):Promise<void>}
 export interface RecordingCorrespondences {prepare(p:PreparedArtist,signal:AbortSignal,progress:()=>void):Promise<RecordingPreparation|null>}
 const automaticPrefix='automatic:recording-consensus:';
 const isAutomatic=(s:string)=>s.startsWith(automaticPrefix)||s.startsWith('automatic:release-consensus:');
+
+/** Call inside the same exclusive catalog transaction that publishes the evidence. */
+export async function assertArtistEquivalenceAuthority(tx:Pick<Database,'query'>,sourceId:string,members:readonly string[],equivalentIds:readonly string[]){
+ const conflict=await tx.query(`SELECT 1 FROM metadata_artist_identity_links
+  WHERE source_id=$1 AND namespace='musicbrainz' AND external_id=ANY($3::text[])
+   AND (state IN ('revoked','needs_review') OR NOT effective_active OR NOT(remote_artist_id=ANY($2::text[]))) LIMIT 1`,
+  [sourceId,members,equivalentIds]);
+ if(conflict.rowCount)throw new MusicBrainzSqlError('identity-review');
+}
 
 /** Artist-wide search, using a corroborated local edition before unrelated ones.
  * Stage SQL outside the publication transaction; apply under its catalog/lease
@@ -20,17 +29,28 @@ export class RecordingCorrespondenceService implements RecordingCorrespondences 
   const identity=p.context.confirmedIdentities.find(i=>i.reference.namespace==='musicbrainz');
   if(!identity)return null;
   if(!this.reader)throw new MusicBrainzSqlError('not-ready');
-  const tracks=await catalogTransaction(this.db,p.sourceId,p.epoch,async tx=>(await tx.query<RecordingCatalogRow>(`SELECT ${recordingCatalogColumns}
+  const {tracks,reviewedIds,reviewedWorks}=await catalogTransaction(this.db,p.sourceId,p.epoch,async tx=>{
+   const tracks=(await tx.query<RecordingCatalogRow>(`SELECT ${recordingCatalogColumns}
    FROM catalog_tracks WHERE source_id=$1 AND missing_since IS NULL AND remote_artist_id=ANY($2::text[])
-   ORDER BY remote_track_id`,[p.sourceId,p.context.memberIds])).rows);
+   ORDER BY remote_track_id`,[p.sourceId,p.context.memberIds])).rows;
+   const refs=await tx.query<{id:string;work:string|null}>(`SELECT DISTINCT r.external_id id,
+    CASE WHEN r.song_reference->>'namespace'='musicbrainz' THEN r.song_reference->>'id' END work FROM metadata_recording_identity_links l
+    JOIN metadata_recording_identity_reviews r ON r.request_id=l.review_id
+    WHERE l.source_id=$1 AND l.namespace='musicbrainz' AND l.state='confirmed' AND l.remote_track_id=ANY($2::text[])
+    ORDER BY id,work`,[p.sourceId,tracks.map(t=>t.remote_track_id)]);
+   return {tracks,reviewedIds:[...new Set(refs.rows.map(r=>r.id))],reviewedWorks:[...new Set(refs.rows.flatMap(r=>r.work?[r.work]:[]))].sort()};
+  });
   const result=await discoverRecordingCorrespondences(this.reader,identity.reference.id,
-   tracks.map(t=>({id:t.remote_track_id,title:t.title,album:t.album_name,durationMs:t.duration_ms,artistNames:[p.context.name,...p.context.aliases,t.artist_name],trackNumber:t.track_number,discNumber:t.disc_number})),signal,progress);
-  const document={...result,identity,input:tracks.map(t=>({trackId:t.remote_track_id,fingerprint:recordingFingerprint(t)}))};
+   tracks.map(t=>({id:t.remote_track_id,title:t.title,album:t.album_name,durationMs:t.duration_ms,artistNames:[p.context.name,...p.context.aliases,t.artist_name],trackNumber:t.track_number,discNumber:t.disc_number})),signal,progress,reviewedIds,reviewedWorks);
+  const {listenGidExceptions,...discovery}=result;
+  const document={...discovery,...(Object.keys(listenGidExceptions).length?{listenGidExceptions}:{}),identity,input:tracks.map(t=>({trackId:t.remote_track_id,fingerprint:recordingFingerprint(t)}))};
   const encoded=JSON.stringify(document),sha=createHash('sha256').update(encoded).digest('hex');
-  return {generation:result.generation,apply:async(tx,heartbeat)=>{
+  return {generation:result.generation,listenGidExceptions:result.listenGidExceptions,apply:async(tx,heartbeat)=>{
    signal.throwIfAborted();const db=transactionDatabase(tx);
    let current=await prepareArtist(db,p.sourceId,p.artistId,p.context.selectionRevision);
    if(current.revision!==p.revision)throw new CatalogContextChanged();
+   const equivalent=result.artistEquivalence;
+   if(equivalent?.current)await assertArtistEquivalenceAuthority(tx,p.sourceId,current.context.memberIds,[equivalent.current,...equivalent.aliases]);
    // The outer exclusive catalog fence also covers other artists on the album.
    await tx.query(`INSERT INTO metadata_recording_correspondence_evidence(sha256,source_id,remote_artist_id,policy,generation,document)
     VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(sha256) DO NOTHING`,[sha,p.sourceId,p.artistId,result.policy,result.generation,encoded]);

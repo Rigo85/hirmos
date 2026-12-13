@@ -84,7 +84,7 @@ export class RecordingIdentityRepository {
       [v.sourceId,p.artistId,v.reference.namespace,p.context.identityRevision])).rows[0];
       if(!artist)throw new RecordingIdentityConflict();
       const keys=[v.sourceId,v.trackId,v.reference.namespace];
-      const current=(await tx.query<{revision:string;external_id:string}>(`SELECT l.revision::text,r.external_id
+      const current=(await tx.query<{revision:string;external_id:string;state:string;song_reference:SongReference|null}>(`SELECT l.revision::text,r.external_id,l.state,r.song_reference
         FROM metadata_recording_identity_links l JOIN metadata_recording_identity_reviews r ON r.request_id=l.review_id
         WHERE l.source_id=$1 AND l.remote_track_id=$2 AND l.namespace=$3 FOR UPDATE OF l`,keys)).rows[0];
       if((current?.revision??null)!==v.expectedLinkRevision||v.action==='revoke'&&current?.external_id!==v.reference.id)
@@ -101,6 +101,14 @@ export class RecordingIdentityRepository {
         VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(source_id,remote_track_id,namespace) DO UPDATE SET
         review_id=EXCLUDED.review_id,revision=EXCLUDED.revision,state=EXCLUDED.state`,
       [...keys,v.requestId,next,v.action==='confirm'?'confirmed':'revoked']);
+      // A newly approved manual GID was not necessarily checked in this generation.
+      // Automatic reviews already run within the scan; never let them schedule themselves.
+      if(v.reference.namespace==='musicbrainz'&&v.action==='confirm'&&!v.reviewer.startsWith('automatic:')
+       &&(current?.state!=='confirmed'||current.external_id!==v.reference.id
+        ||current.song_reference?.namespace!==v.songReference?.namespace||current.song_reference?.id!==v.songReference?.id)){
+       await tx.query(`UPDATE metadata_recording_scans SET completed_key=NULL,next_attempt_at=clock_timestamp(),attempts=0,last_error=NULL
+        WHERE source_id=$1 AND remote_artist_id=$2`,[v.sourceId,p.artistId]);
+      }
       return {status:'applied' as const,reviewId:v.requestId,revision:next};
     },true);
   }

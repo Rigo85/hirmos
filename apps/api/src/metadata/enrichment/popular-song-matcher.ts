@@ -1,4 +1,4 @@
-import {confirmedArtistId,type ArtistContext,type PopularRanking,type RecordingCandidate} from './contracts.js';
+import {confirmedArtistId,type ArtistContext,type PopularRanking,type RecordingCandidate,type SongReference} from './contracts.js';
 import {resolvePopularRecordings,type MatchingTrack,type RecordingMatch,type PopularResolution} from './recording-matcher.js';
 import {songTitle,songWorks,compatibleSongDuration,compatibleSongVersion,type SongFacts} from './popular-song-policy.js';
 import {assessLocalEdition,localAlbumKey,localAlbumParts,type EditionObservation,type LocalEditionEvidence} from './local-edition-evidence.js';
@@ -10,6 +10,17 @@ export interface SongTrack extends MatchingTrack {artistNames?:readonly string[]
 export interface SongMatcherEvidence {
  facts:ReadonlyMap<string,SongFacts>;blocked:ReadonlySet<string>;
  observations?:readonly EditionObservation[];
+ workGidExceptions?:Readonly<Record<string,string|null>>;
+}
+export function resolvedWork(ref:SongReference|null,evidence:SongMatcherEvidence):SongReference|null {
+ if(!ref||ref.namespace!=='musicbrainz')return ref;
+ const map=evidence.workGidExceptions,key=ref.id.toLowerCase();
+ if(!map||!Object.hasOwn(map,key))return ref;
+ const id=map[key];return id?{...ref,id}:null;
+}
+export function sameResolvedWork(a:SongReference|null,b:SongReference|null,evidence:SongMatcherEvidence):boolean {
+ const left=resolvedWork(a,evidence),right=resolvedWork(b,evidence);
+ return !!left&&!!right&&left.namespace===right.namespace&&left.id===right.id;
 }
 const refKey=(r:RecordingCandidate)=>r.reference.kind==='external'?r.reference.value.id:'';
 const localEvidenceCache=new WeakMap<SongMatcherEvidence,Map<SongTrack,LocalEditionEvidence>>();
@@ -52,9 +63,22 @@ export function compatibleSong(context:ArtistContext,recording:RecordingCandidat
  const titleMatches=local.key===ranked.key||(facts?.editions??[]).some(e=>songTitle(e.title,{creditNames:credits}).key===local.key);
  if(!ranked.key||['intro','outro','interlude'].includes(ranked.key)||!titleMatches||!compatibleSongDuration(track.durationMs,recording.durationMs))return false;
  const works=songWorks(recording.title,facts);if(!works.allowed||!compatibleLocalSongVersion(track,recording,evidence))return false;
- const localWorks=new Set((track.reviewedEditions??[]).flatMap(e=>e.songReference?[e.songReference.id]:[]));
- if(localWorks.size>1||(localWorks.size&&works.ids.length&&!works.ids.some(w=>localWorks.has(w))))return false;
- return true;
+ return reviewedWorksAgree(track,ref.value.namespace,works.ids,evidence);
+}
+function reviewedWorksAgree(track:SongTrack,namespace:string,ids:readonly string[],evidence:SongMatcherEvidence):boolean {
+ const local=new Set<string>();
+ for(const e of track.reviewedEditions??[])if(e.songReference){
+  const work=resolvedWork(e.songReference,evidence);
+  if(!work||work.namespace!==namespace)return false;
+  local.add(work.id);
+ }
+ return local.size<=1&&(!local.size||!ids.length||ids.some(id=>local.has(id)));
+}
+export function currentWorkSupportsSelection(track:SongTrack,recording:RecordingCandidate,evidence:SongMatcherEvidence):boolean {
+ if(!track.reviewedEditions?.some(e=>e.songReference))return true;
+ const ref=recording.reference;if(ref.kind!=='external')return false;
+ const works=songWorks(recording.title,evidence.facts.get(ref.value.id));
+ return works.allowed&&reviewedWorksAgree(track,ref.value.namespace,works.ids,evidence);
 }
 
 /** Ranking first, library second. A song selection deliberately grants no MBID
@@ -63,7 +87,8 @@ export function compatibleSong(context:ArtistContext,recording:RecordingCandidat
 export function resolvePopularSongs(context:ArtistContext,ranking:PopularRanking,tracks:readonly SongTrack[],evidence:SongMatcherEvidence,
  preferredTrackIds:readonly string[]=[]):PopularResolution {
  // A stored exact link is not authority against a corroborated local edition.
- const safeTracks=tracks.map(t=>{const local=localSongEdition(t,evidence);return local.state==='unknown'?t:{...t,
+ const currentTracks=evidence.workGidExceptions?tracks.map(t=>({...t,reviewedEditions:t.reviewedEditions?.map(e=>({...e,songReference:resolvedWork(e.songReference,evidence)}))})):tracks;
+ const safeTracks=currentTracks.map(t=>{const local=localSongEdition(t,evidence);return local.state==='unknown'?t:{...t,
   recordingReferences:t.recordingReferences.filter(r=>local.recordingIds.includes(r.id)),
   reviewedEditions:t.reviewedEditions?.filter(r=>local.recordingIds.includes(r.reference.id))};});
  const strict=resolvePopularRecordings(context,ranking,safeTracks,{preferredTrackIds,deferGrouping:true});
@@ -119,7 +144,7 @@ export function resolvePopularSongs(context:ArtistContext,ranking:PopularRanking
  }
  for(const group of groups.values())if(group.choice?.songReference){
   const song=group.choice.songReference;
-  const represented=eligible.filter(t=>t.active&&t.reviewedEditions?.some(e=>e.songReference?.id===song.id&&e.songReference.namespace===song.namespace)).map(t=>t.id);
+  const represented=eligible.filter(t=>t.active&&t.reviewedEditions?.some(e=>sameResolvedWork(e.songReference,song,evidence))).map(t=>t.id);
   group.choice.representedTrackIds=[...new Set([...group.choice.representedTrackIds,...represented])].sort();
  }
  const used=new Set<string>();

@@ -43,7 +43,7 @@ export class RecordingScan {
    [this.scope?.sourceId??null,this.scope?.artistIds??null]);
   return r.rowCount??0;
  }
- private suffix(generation:string){return `${recordingCorrespondencePolicy}:${this.selectionRevision}:${generation}`;}
+ private suffix(generation:string){return `${recordingCorrespondencePolicy}:listen-work-gid-v1:${this.selectionRevision}:${generation}`;}
  async runNext(_worker:string,signal?:AbortSignal):Promise<boolean>{
   signal?.throwIfAborted();
   const owner=randomUUID();
@@ -70,7 +70,8 @@ export class RecordingScan {
     await this.assertCurrent(tx,job);
     await staged?.apply(tx,()=>this.renew(job,tx));
     await tx.query(`UPDATE metadata_recording_scans SET completed_key=$3,completed_at=clock_timestamp(),last_error=NULL,
-      lease_owner=NULL,lease_until=NULL WHERE source_id=$1 AND remote_artist_id=$2`,[job.source_id,job.remote_artist_id,job.wanted_key]);
+      listen_gid_exceptions=$4::jsonb,lease_owner=NULL,lease_until=NULL WHERE source_id=$1 AND remote_artist_id=$2`,
+     [job.source_id,job.remote_artist_id,job.wanted_key,JSON.stringify(staged?.listenGidExceptions??{})]);
     // Reselect using normal caches when enabled. Discovery itself never needs LB.
     if(staged)await new EnrichmentJobs(transactionDatabase(tx)).requestReselection(job.source_id,job.remote_artist_id,'listenbrainz');
    },true);
@@ -80,10 +81,11 @@ export class RecordingScan {
    const changed=error instanceof CatalogContextChanged;
    const reason=changed?'catalog_changed':error instanceof MusicBrainzSqlError?error.code:signal?.aborted?'cancelled':'scan_failed';
    await this.db.query(`UPDATE metadata_recording_scans SET lease_owner=NULL,lease_until=NULL,
-     last_error=$5,next_attempt_at=clock_timestamp()+least(3600,60*power(2,least(attempts,6))) * interval '1 second',
+     last_error=$5,completed_key=CASE WHEN $5='identity-review' THEN wanted_key ELSE completed_key END,
+     next_attempt_at=clock_timestamp()+least(3600,60*power(2,least(attempts,6))) * interval '1 second',
      attempts=CASE WHEN $6 THEN greatest(0,attempts-1) ELSE attempts END
      WHERE source_id=$1 AND remote_artist_id=$2 AND lease_owner=$3 AND wanted_key=$4`,
-    [job.source_id,job.remote_artist_id,owner,job.wanted_key,reason,changed||!!signal?.aborted]);
+    [job.source_id,job.remote_artist_id,owner,job.wanted_key,reason,changed||!!signal?.aborted||reason==='busy'||reason==='maintenance']);
    // If enqueue replaced the key during work, release only our obsolete lease.
    await this.db.query(`UPDATE metadata_recording_scans SET lease_owner=NULL,lease_until=NULL WHERE source_id=$1
     AND remote_artist_id=$2 AND lease_owner=$3 AND wanted_key<>$4`,[job.source_id,job.remote_artist_id,owner,job.wanted_key]);

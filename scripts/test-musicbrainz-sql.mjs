@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import pg from 'pg';
 import net from 'node:net';
+import {resolveMusicBrainzGids} from '../apps/api/dist/metadata/enrichment/musicbrainz-gid-resolution.js';
+import {discoverRecordingCorrespondences} from '../apps/api/dist/metadata/enrichment/musicbrainz-recording-correspondence.js';
 import {PostgresMusicBrainzReader} from '../apps/api/dist/metadata/enrichment/musicbrainz-sql-session.js';
 import {MusicBrainzSqlIdentityProvider} from '../apps/api/dist/metadata/enrichment/musicbrainz-sql-provider.js';
 import {MusicBrainzSqlGenresProvider} from '../apps/api/dist/metadata/enrichment/musicbrainz-sql-genres-provider.js';
@@ -48,6 +50,34 @@ try{
  await db.query(readFileSync(new URL('../tools/musicbrainz-sql/profile.sql',import.meta.url),'utf8'));
  const gen=await provider.generation();assert.match(gen,/mb-sql-v1:/);
  pass('readiness validates schema, snapshot and search profile');
+ for(const entity of ['artist','recording','release','release_group','work']){
+  if(['work','release_group'].includes(entity))await db.query('CREATE TABLE musicbrainz.'+entity+'(id int PRIMARY KEY,gid uuid UNIQUE)');
+  await db.query('CREATE TABLE musicbrainz.'+entity+'_gid_redirect(gid uuid PRIMARY KEY,new_id int NOT NULL)');
+  const old='a0000000-0000-4000-8000-000000000001',now='a0000000-0000-4000-8000-000000000002',
+   other='a0000000-0000-4000-8000-000000000003',absent='a0000000-0000-4000-8000-000000000004';
+  await db.query('INSERT INTO musicbrainz.'+entity+'(id,gid) VALUES(9001,$1)',[now]);
+  await db.query('INSERT INTO musicbrainz.'+entity+'_gid_redirect VALUES($1,9001),($2,9001)',[old,other]);
+  const lookup=()=>reader.read(Date.now()+5000,undefined,s=>resolveMusicBrainzGids(s,entity,[old,now,other,absent,old]));
+  let rows=await lookup();assert.equal(rows.size,4);assert.equal(rows.get(now).outcome,'current');
+  for(const id of [old,other])assert.deepEqual(rows.get(id),{entity,original:id,current:now,rowId:9001,outcome:'redirected',generation:gen});
+  assert.equal(rows.get(absent).outcome,'missing');
+  if(entity==='artist'){
+   const scan=await discoverRecordingCorrespondences(reader,old,[]);
+   assert.equal(scan.artistId,old);assert.equal(scan.artistEquivalence.current,now);
+   assert.deepEqual(scan.artistEquivalence.aliases.sort(),[old,other].sort());
+   assert.equal(scan.artistEquivalence.generation,gen);
+   await assert.rejects(discoverRecordingCorrespondences(reader,absent,[]),e=>e.code==='identity-review');
+  }
+  await db.query('INSERT INTO musicbrainz.'+entity+'_gid_redirect VALUES($1,9001)',[now]);
+  rows=await lookup();assert.equal(rows.get(now).outcome,'conflict');assert.equal(rows.get(old).current,null);
+  await db.query('DELETE FROM musicbrainz.'+entity+' WHERE id=9001');
+  assert.equal((await lookup()).get(old).outcome,'conflict');
+ }
+ pass('typed GID resolution: direct, two aliases, absent ID, contradictory and dangling redirect in one snapshot');
+ await db.query('UPDATE hirmos_mb_search.profile SET ready=false');
+ await assert.rejects(provider.generation(),e=>e.code==='maintenance');
+ await db.query('UPDATE hirmos_mb_search.profile SET ready=true');
+ assert.equal(await provider.generation(),gen);pass('maintenance ends without requiring a different generation');
  await db.query(`INSERT INTO musicbrainz.artist(id,gid,name) VALUES(1,$1,'Example'),(2,$2,'Different Full Name');
  `,[a,b]);
  await db.query(`UPDATE musicbrainz.artist SET comment='';

@@ -1,5 +1,6 @@
 import {snapshotKey,MusicBrainzSqlError,type MusicBrainzSqlReader} from './musicbrainz-sql-session.js';
 import {confirmedArtistId} from './contracts.js';
+import {resolveMusicBrainzGids} from './musicbrainz-gid-resolution.js';
 import type {Database} from '../../db/database.js';
 import type {EnrichmentRequest} from './contracts.js';
 import type {MusicBrainzArtistRelation} from './musicbrainz-sql-catalog.js';
@@ -28,8 +29,14 @@ export function localMusicBrainzNames(db:Database,reader:MusicBrainzSqlReader|nu
   if(!links)throw new MusicBrainzSqlError('generation-changed');
   return reader.read(request.deadlineAt,request.signal,async s=>{
    const generation=snapshotKey(s.snapshot);if(generation!==links.generation)throw new MusicBrainzSqlError('generation-changed');
-   const rows=await s.query<{id:string;name:string}>('SELECT gid::text id,name FROM musicbrainz.artist WHERE gid=ANY($1::uuid[])',[ids]);
-   return {generation,names:new Map(rows.map(r=>[r.id,r.name]))};
+   const resolved=await resolveMusicBrainzGids(s,'artist',ids);
+   const keys=[...new Set([...resolved.values()].flatMap(r=>r.rowId===null?[]:[r.rowId]))];
+   const rows=keys.length?await s.query<{id:number;name:string}>('SELECT id,name FROM musicbrainz.artist WHERE id=ANY($1::int[])',[keys]):[];
+   const names=new Map(rows.map(r=>[r.id,r.name]));
+   return {generation,names:new Map([...resolved.values()].flatMap(r=>{
+    const name=r.rowId===null?null:names.get(r.rowId);
+    return name?[[r.original,name] as const]:[];
+   }))};
   });
  };
 }

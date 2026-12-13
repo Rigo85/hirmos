@@ -4,6 +4,7 @@ import {readFile,readdir} from 'node:fs/promises';
 import pg from 'pg';
 import {createDatabase} from '../apps/api/dist/db/database.js';
 import {RecordingScan} from '../apps/api/dist/metadata/enrichment/recording-scan.js';
+import {assertArtistEquivalenceAuthority} from '../apps/api/dist/metadata/enrichment/recording-correspondence-service.js';
 import {prepareArtist,transactionDatabase} from '../apps/api/dist/metadata/enrichment/catalog-context.js';
 import {ArtistIdentityRepository} from '../apps/api/dist/metadata/enrichment/artist-identity-repository.js';
 import {RecordingIdentityRepository,recordingFingerprint} from '../apps/api/dist/metadata/enrichment/recording-identity-repository.js';
@@ -12,7 +13,7 @@ import {captureListen} from '../apps/api/dist/scrobbling/listenbrainz-repository
 import {EnrichmentJobs} from '../apps/api/dist/metadata/enrichment/enrichment-jobs.js';
 import {EnrichmentRepository,enrichmentContextKey} from '../apps/api/dist/metadata/enrichment/enrichment-repository.js';
 import {EnrichmentCoordinator} from '../apps/api/dist/metadata/enrichment/enrichment-coordinator.js';
-import {snapshotKey} from '../apps/api/dist/metadata/enrichment/musicbrainz-sql-session.js';
+import {snapshotKey,MusicBrainzSqlError} from '../apps/api/dist/metadata/enrichment/musicbrainz-sql-session.js';
 const url=new URL(process.env.HIRMOS_TEST_DATABASE_URL??'');assert(['127.0.0.1','localhost'].includes(url.hostname)&&url.pathname==='/hirmos_core_test');
 const admin=new pg.Client({connectionString:url.href});await admin.connect();const schema='hirmos_recording_'+randomUUID().replaceAll('-','');
 await admin.query(`CREATE SCHEMA ${schema}`);url.searchParams.set('options',`-c search_path=${schema} -c statement_timeout=10000`);
@@ -26,6 +27,13 @@ try{
  let p=await prepareArtist(db,source,'artist',policy);
  await new ArtistIdentityRepository(db).review({requestId:randomUUID(),sourceId:source,requestedId:'artist',selectionRevision:policy,expectedTargetRevision:p.revision,expectedIdentityRevision:p.context.identityRevision,expectedLinkRevision:null,reference:{namespace:'musicbrainz',kind:'artist',id:artistMbid},action:'confirm',reviewer:'operator:test',reason:'Controlled mechanics test',evidence:[{sha256:'a'.repeat(64),reference:{namespace:'musicbrainz',kind:'artist',id:artistMbid},localTrackIds:[]}]});
  const snapshot={profile:'test',generation:'1',schema:1,sequence:'1'};
+ const alias=randomUUID(),seen=[artistMbid,alias];
+ await assertArtistEquivalenceAuthority(db,source,['artist'],seen);
+ await assert.rejects(assertArtistEquivalenceAuthority(db,source,['different-artist'],seen),e=>e.code==='identity-review');
+ await db.query("UPDATE metadata_artist_identity_links SET state='revoked' WHERE source_id=$1",[source]);
+ await assert.rejects(assertArtistEquivalenceAuthority(db,source,['artist'],seen),e=>e.code==='identity-review');
+ await db.query("UPDATE metadata_artist_identity_links SET state='confirmed' WHERE source_id=$1",[source]);
+ pass('explicit alias cannot override local revocation or join separately owned artists');
  const reader={read:async(_d,_s,f)=>f({snapshot}),close:async()=>{}};
  let applied=0,prepared=0,mutateDuringPrepare=false,fail=false;
  const service={prepare:async context=>{prepared++;if(fail)throw Error('Controlled failure');if(mutateDuringPrepare)await db.query("UPDATE catalog_tracks SET title=title||' changed' WHERE source_id=$1",[source]);return {generation:snapshotKey(snapshot),apply:async tx=>{
@@ -50,6 +58,20 @@ try{
  await db.query("UPDATE catalog_tracks SET duration_ms=100004 WHERE source_id=$1",[source]);await scan.enqueueDue();fail=true;for(let i=0;i<6;i++){await scan.runNext('c');await db.query('UPDATE metadata_recording_scans SET next_attempt_at=clock_timestamp()');}
  const count=prepared;assert.equal(await scan.runNext('c'),false);assert.equal(await scan.enqueueDue(),0);assert.equal(prepared,count);pass('six-attempt budget cannot be reset by unchanged sync');
  fail=false;snapshot.sequence='3';await scan.enqueueDue();await scan.runNext('c');assert.deepEqual(await mapped(),{recording_mbid:mbid});
+ await db.query("UPDATE catalog_tracks SET duration_ms=100005 WHERE source_id=$1",[source]);await scan.enqueueDue();
+ const interrupted=code=>new RecordingScan(db,reader,policy,undefined,()=>{},{prepare:async()=>{throw new MusicBrainzSqlError(code);}});
+ for(let i=0;i<8;i++){
+  assert.equal(await interrupted(i%2?'busy':'maintenance').runNext('wait'),true);
+  const q=(await db.query('SELECT attempts,lease_owner,next_attempt_at>clock_timestamp() deferred FROM metadata_recording_scans')).rows[0];
+  assert.equal(q.attempts,0);assert.equal(q.lease_owner,null);assert.equal(q.deferred,true);
+  await db.query('UPDATE metadata_recording_scans SET next_attempt_at=clock_timestamp()');
+ }
+ assert.equal(await scan.runNext('recovered'),true);assert.deepEqual(await mapped(),{recording_mbid:mbid});
+ pass('busy and maintenance never exhaust the scan and recover in the same generation');
+ await db.query("UPDATE catalog_tracks SET duration_ms=100006 WHERE source_id=$1",[source]);await scan.enqueueDue();
+ assert.equal(await interrupted('identity-review').runNext('review'),true);assert.equal(await scan.enqueueDue(),0);
+ assert.equal(await scan.runNext('no-retry'),false);assert.equal((await db.query('SELECT last_error FROM metadata_recording_scans')).rows[0].last_error,'identity-review');
+ pass('unresolvable artist is held for review until inputs change');
  await db.query("UPDATE catalog_tracks SET artist_name='ARTIST',musicbrainz_recording_id=$2 WHERE source_id=$1",[source,randomUUID()]);
  assert.deepEqual(await mapped(),{});assert.equal(await scan.enqueueDue(),1);await scan.runNext('c');assert.deepEqual(await mapped(),{recording_mbid:mbid});
  pass('artist spelling and source MBID changes invalidate and reschedule; unvalidated tag is never sent');

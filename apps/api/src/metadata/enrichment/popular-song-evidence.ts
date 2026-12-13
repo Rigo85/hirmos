@@ -6,6 +6,7 @@ export interface SongEvidence extends SongMatcherEvidence {sha256:string|null;id
 interface Document {
  identity:{reference:{id:string};evidenceIds:string[]};
  popularFactsVersion?:number;
+ workGidExceptions?:Record<string,string|null>;
  observations:(EditionObservation&{creditNames?:string[]})[];
  songObservations?:Document['observations'];
  works:{recording:string;work:string;title?:string;partial:boolean;medley?:boolean}[];
@@ -29,5 +30,6 @@ export async function songEvidence(tx:Pick<Database,'query'>,context:ArtistConte
  for(const w of doc?.document.works??[]){const prior=facts.get(w.recording);facts.set(w.recording,{...prior,credits:prior?.credits??[],works:[...new Set([...(prior?.works??[]),w.work])],partial:!!prior?.partial||w.partial,versions:prior?.versions??[],
   ...((doc?.document.popularFactsVersion??0)>=2?{workLinks:[...(prior?.workLinks??[]),{id:w.work,title:w.title??'',partial:w.partial,medley:!!w.medley}]}:{})});}
  return {sha256:doc?.sha256??null,identityEvidence:identity?.evidenceIds??[],facts,blocked:new Set(blocked.map(r=>r.remote_track_id)),
+  workGidExceptions:doc?.document.workGidExceptions,
   observations:(doc?.document.popularFactsVersion??0)>=3?[...doc!.document.observations,...doc!.document.songObservations??[]]:[]};
 }

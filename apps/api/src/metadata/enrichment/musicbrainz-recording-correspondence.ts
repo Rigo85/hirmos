@@ -5,10 +5,25 @@ import {snapshotKey,MusicBrainzSqlError} from './musicbrainz-sql-session.js';
 import {recordingConsensus,recordingCorrespondencePolicy,type CorrespondenceTrack,type RecordingObservation} from './recording-correspondence-policy.js';
 import {correspondenceTitle} from './release-correspondence.js';
 import {songTitle} from './popular-song-policy.js';
-export async function discoverRecordingCorrespondences(reader:MusicBrainzSqlReader,artistId:string,tracks:CorrespondenceTrack[],signal?:AbortSignal,onProgress?:()=>void){
+import {resolveMusicBrainzGids} from './musicbrainz-gid-resolution.js';
+export async function discoverRecordingCorrespondences(reader:MusicBrainzSqlReader,artistId:string,tracks:CorrespondenceTrack[],signal?:AbortSignal,onProgress?:()=>void,reviewedIds:readonly string[]=[],reviewedWorks:readonly string[]=[]){
  const result=await reader.read(Infinity,signal,async session=>{
-  const artist=(await session.query<{id:number}>('SELECT id FROM musicbrainz.artist WHERE gid=$1',[artistId]))[0];
-  if(!artist)throw new MusicBrainzSqlError('generation-changed');
+  const resolution=(await resolveMusicBrainzGids(session,'artist',[artistId])).get(artistId.toLowerCase())!;
+  if(resolution.rowId===null||!resolution.current)throw new MusicBrainzSqlError('identity-review');
+  const artist={id:resolution.rowId};
+  const listenGidExceptions:Record<string,string|null>={};
+  const workGidExceptions:Record<string,string|null>={};
+  for(const [entity,references,exceptions] of [['recording',reviewedIds,listenGidExceptions],['work',reviewedWorks,workGidExceptions]] as const)
+  for(let i=0;i<references.length;i+=256){
+   signal?.throwIfAborted();
+   const ids=references.slice(i,i+256).filter(id=>/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id));
+   const proofs=await resolveMusicBrainzGids(session,entity,ids);
+   for(const proof of proofs.values())if(proof.outcome!=='current')exceptions[proof.original]=proof.current;
+  }
+  const aliases=await session.query<{gid:string}>(`SELECT r.gid::text FROM musicbrainz.artist_gid_redirect r
+   WHERE r.new_id=$1 ORDER BY r.gid LIMIT 257`,[artist.id]);
+  if(aliases.length>256)throw new MusicBrainzSqlError('identity-review');
+  const artistEquivalence=aliases.length?{...resolution,aliases:aliases.map(a=>a.gid)}:null;
   const credits=(await session.query<{artist_credit:number}>('SELECT DISTINCT artist_credit FROM musicbrainz.artist_credit_name WHERE artist=$1 ORDER BY artist_credit',[artist.id])).map(c=>c.artist_credit);
   const creditRows=await session.query<{credit:number;name:string}>('SELECT artist_credit credit,name FROM musicbrainz.artist_credit_name WHERE artist_credit=ANY($1::int[])',[credits]);
   const creditNames=new Map<number,string[]>();for(const r of creditRows)creditNames.set(r.credit,[...(creditNames.get(r.credit)??[]),r.name]);
@@ -64,7 +79,9 @@ export async function discoverRecordingCorrespondences(reader:MusicBrainzSqlRead
     JOIN musicbrainz.work w ON w.id=rw.entity1 WHERE r.gid=ANY($1::uuid[]) AND lt.name='performance'`,[recordings.slice(i,i+256)]);
    works.push(...rows);
   }
-  return {policy:recordingCorrespondencePolicy,popularFactsVersion:4,generation:snapshotKey(session.snapshot),artistId,tracks,observations,songObservations,works,rowsRead:read};
+  return {policy:recordingCorrespondencePolicy,popularFactsVersion:4,generation:snapshotKey(session.snapshot),artistId,listenGidExceptions,
+   ...(Object.keys(workGidExceptions).length?{workGidExceptions}:{}),
+   ...(artistEquivalence?{artistEquivalence}:{}),tracks,observations,songObservations,works,rowsRead:read};
  },onProgress);
  // CPU matching is outside the read transaction, so large repertoires do not
  // hold an idle SQL snapshot while normalizing/comparing candidate evidence.

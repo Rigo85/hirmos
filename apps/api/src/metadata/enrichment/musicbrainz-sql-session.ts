@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 
 export const musicBrainzSqlProfile='mb-sql-v1';
 export class MusicBrainzSqlError extends Error {
- constructor(public readonly code:'unavailable'|'not-ready'|'budget'|'limit'|'busy'|'invalid-data'|'generation-changed'){super(`MusicBrainz SQL ${code}`);this.name='MusicBrainzSqlError';}
+ constructor(public readonly code:'unavailable'|'not-ready'|'maintenance'|'identity-review'|'budget'|'limit'|'busy'|'invalid-data'|'generation-changed'){super(`MusicBrainz SQL ${code}`);this.name='MusicBrainzSqlError';}
 }
 export interface MusicBrainzSnapshot {profile:string;generation:string;schema:number;sequence:string}
 export interface MusicBrainzSqlSession {
@@ -18,7 +18,7 @@ export const snapshotKey=(s:MusicBrainzSnapshot)=>`${s.profile}:${s.generation}:
 // pg accepts a per-query timeout; @types/pg currently exposes it only on ClientConfig.
 const timedQuery=(text:string,timeout:number,values?:readonly unknown[]):QueryConfig&{query_timeout:number}=>({text,values:values as unknown[]|undefined,query_timeout:Math.max(1,timeout)});
 
-const readiness=`SELECT p.revision,p.generation::text,p.schema_sequence,p.replication_sequence::text,
+const readiness=`SELECT p.revision,p.generation::text,p.schema_sequence,p.replication_sequence::text,p.ready,
  p.ready AND p.schema_sequence=r.current_schema_sequence AND p.replication_sequence=r.current_replication_sequence
  AND p.collation_version IS NOT DISTINCT FROM pg_database_collation_actual_version(d.oid)
  AND (SELECT count(*)=4 AND bool_and(i.indisvalid AND i.indisready AND
@@ -73,7 +73,8 @@ export class PostgresMusicBrainzReader implements MusicBrainzSqlReader {
    pid=row.pid;
    const lock=(await query<{acquired:boolean}>("SELECT pg_try_advisory_xact_lock(hashtextextended('hirmos-mb-sql-reader',0)) acquired"))[0]!;
    if(!lock.acquired)throw new MusicBrainzSqlError('busy');
-   const profiles=await query<{revision:string;generation:string;schema_sequence:number;replication_sequence:string;valid:boolean}>(readiness);
+   const profiles=await query<{revision:string;generation:string;schema_sequence:number;replication_sequence:string;ready:boolean;valid:boolean}>(readiness);
+   if(profiles.length===1&&profiles[0]?.revision===musicBrainzSqlProfile&&profiles[0].ready===false)throw new MusicBrainzSqlError('maintenance');
    const p=profiles[0];if(profiles.length!==1||!p?.valid||p.revision!==musicBrainzSqlProfile)throw new MusicBrainzSqlError('not-ready');
    const snapshot={profile:p.revision,generation:p.generation,schema:p.schema_sequence,sequence:p.replication_sequence};generation=snapshotKey(snapshot);
    const value=await run({query,snapshot});
