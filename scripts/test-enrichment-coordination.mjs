@@ -177,7 +177,13 @@ try {
   const eventsBefore=events.length;
   const simultaneous=[parallel.runNext('parallel-a'),parallel.runNext('parallel-b')];
   await bothEntered.promise;bothRelease.resolve();await Promise.all(simultaneous);
-  assert.deepEqual(events.slice(eventsBefore).map(e=>e.outcome),['completed','completed']);
+  const parallelEvents=events.slice(eventsBefore);
+  assert.deepEqual(parallelEvents.map(e=>e.outcome),['started','started','completed','completed']);
+  for(const start of parallelEvents.slice(0,2)){
+    const end=parallelEvents.find(e=>e.outcome==='completed'&&e.jobId===start.jobId&&e.attempt===start.attempt);
+    assert.equal(end.provider,start.provider);assert.equal(end.artistName,start.artistName);
+    assert.equal(start.artistName,context.context.name);assert.equal(end.artistId,id);assert.equal(end.sourceId,source);
+  }
   assert.equal((await parallel.biography(source,id)).provenance.provider,'local-a');
   await repo.configureProvider({...secondConfiguration,fetchEnabled:false},secondRevision);
   pass('concurrent providers complete without deadlock and publish one deterministic selection');

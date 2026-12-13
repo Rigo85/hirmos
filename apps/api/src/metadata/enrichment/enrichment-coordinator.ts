@@ -23,7 +23,8 @@ import {MetadataEvidenceValidationError} from './evidence-validation.js';
 import type {RecordingCorrespondences} from './recording-correspondence-service.js';
 
 interface Policy { normalizedArtistUnions?:boolean; identityRetryHours?:number; revision:string; providerOrder:readonly string[]; identityProviders?:readonly string[]; popularProviderOrder?:readonly string[]; relatedProviderOrder?:readonly string[]; genreRules?:readonly GenreRule[]; imageProviderOrder?:readonly string[] }
-interface EnrichmentEvent { outcome:string; provider:string; elapsedMs:number; observations?:number; identity?:IdentityPublication; popular?:PopularPublication; related?:RelatedPublication; genres?:GenrePublication; image?:ImagePublication; validation?:{capability:string;fields:readonly string[]} }
+interface JobOutcome { outcome:string; observations?:number; identity?:IdentityPublication; popular?:PopularPublication; related?:RelatedPublication; genres?:GenrePublication; image?:ImagePublication; validation?:{capability:string;fields:readonly string[]} }
+interface EnrichmentEvent extends JobOutcome { provider:string; elapsedMs:number; artistId:string; artistName:string|null; jobId:string; attempt:number; sourceId:string }
 
 /** Server-only entry point. Provider factories and policy are injected after source
  * authorization; no client can supply URLs, identity decisions or capabilities.
@@ -100,11 +101,20 @@ export class EnrichmentCoordinator {
     const jobs=new EnrichmentJobs(this.db,this.scope), job=await jobs.claim(worker,60000,providers);
     if (!job) {await new ReviewReports(this.db).closeReady();return false;}
     const started=Date.now();
+    let artistName:string|null=null,closed=false;
+    const report=(result:JobOutcome)=>{
+      if(result.outcome!=='started')closed=true;
+      this.emit({...result,provider:job.provider,artistId:job.artistId,artistName,sourceId:job.sourceId,
+        jobId:job.id,attempt:job.attempts,elapsedMs:Date.now()-started});
+    };
     let prepared:PreparedArtist|null=null;
     let tickets:ObservationTicket[]=[];
     let renewable:RenewableWork|undefined;
     try {
-      prepared=await prepareArtist(this.db,job.sourceId,job.artistId,this.policy.revision);
+      try {
+        prepared=await prepareArtist(this.db,job.sourceId,job.artistId,this.policy.revision);
+        if(prepared.artistId===job.artistId)artistName=prepared.context.name;
+      } finally {report({outcome:'started'});}
       if(prepared.artistId!==job.artistId)throw new CatalogContextChanged();
       const configuration=await new EnrichmentRepository(this.db).providerConfiguration(job.sourceId,job.provider);
       if (!configuration) throw new CatalogContextChanged();
@@ -126,7 +136,7 @@ export class EnrichmentCoordinator {
           return result;
         },true);
         if(popular!=='retained'){
-          this.emit({outcome:'reselected',provider:job.provider,elapsedMs:Date.now()-started,popular});
+          report({outcome:'reselected',popular});
           return true;
         }
         // No reusable publication (e.g. a changed artist identity): preserve the
@@ -168,7 +178,7 @@ export class EnrichmentCoordinator {
         });
         await jobs.finish(job,hasPending?Date.now()+15000:null,hasPending?'pending_attempt':null);
         await new ReviewReports(this.db).closeReady();
-        this.emit({outcome:hasPending?'deferred':'not_due',provider:job.provider,elapsedMs:Date.now()-started});
+        report({outcome:hasPending?'deferred':'not_due'});
         return true;
       }
       if(localSql)renewable=new RenewableWork(()=>this.owned(prepared!,job,async tx=>{
@@ -273,7 +283,7 @@ export class EnrichmentCoordinator {
         await assertEnrichmentLease(tx,job);
         await new EnrichmentJobs(transactionDatabase(tx)).finish(job,retry.at,retry.code);
       },true,identityEnabled);
-      this.emit({outcome:retry.at===null?'completed':'deferred',provider:job.provider,elapsedMs:Date.now()-started,observations:observations.length,
+      report({outcome:retry.at===null?'completed':'deferred',observations:observations.length,
         ...(identity?{identity}:{}),...(popular?{popular}:{}),...(related?{related}:{}),...(genres?{genres}:{}),...(image?{image}:{})});
     } catch (error) {
       await renewable?.stop();
@@ -295,9 +305,12 @@ export class EnrichmentCoordinator {
       if (!(error instanceof EnrichmentLeaseLost)) await jobs.finish(job,exhausted?null:Date.now()+60000*2**Math.min(job.failures,4),code).catch(e=>{
         if (!(e instanceof EnrichmentLeaseLost)) throw e;
       });
-      this.emit({outcome:code,provider:job.provider,elapsedMs:Date.now()-started,
+      report({outcome:code,
         ...(error instanceof MetadataEvidenceValidationError?{validation:{capability:error.capability,fields:error.fields}}:{})});
-    } finally {await renewable?.stop();}
+    } finally {
+      if(!closed)report({outcome:'enrichment_failed'});
+      await renewable?.stop();
+    }
     await new ReviewReports(this.db).closeReady();
     return true;
   }

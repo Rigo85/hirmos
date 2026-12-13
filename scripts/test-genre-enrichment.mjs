@@ -80,7 +80,9 @@ try {
   },undefined,new MusicBrainzRateGate()),{revision:policy,providerOrder:['musicbrainz'],genreRules:rules},e=>events.push(e));
   for(const d of fixture.decisions)await coordinator.enqueue(source,d.preferredId,'musicbrainz');
   for(const d of fixture.decisions)assert.equal(await coordinator.runNext('genres-replay'),true);
-  assert.equal(events.length,fixture.expected.pilotArtists);assert.ok(events.every(e=>e.outcome==='completed'&&e.genres==='published'));
+  assert.equal(events.filter(e=>e.outcome==='started').length,fixture.expected.pilotArtists);
+  const closed=events.filter(e=>e.outcome!=='started');
+  assert.equal(closed.length,fixture.expected.pilotArtists);assert.ok(closed.every(e=>e.outcome==='completed'&&e.genres==='published'));
   let genreEvidence=0;
   for(const d of fixture.decisions){
     const read=await coordinator.genres(source,d.preferredId),s=read.selection.sources.find(s=>s.provider==='musicbrainz');
