@@ -1,3 +1,4 @@
+import {readTaggedRecordings,applyTaggedRecording} from './tagged-recording.js';
 import {readCompleteEditions} from './musicbrainz-complete-editions.js';
 import {cleanedCorrespondenceTitle} from './correspondence-title-normalization.js';
 import {setImmediate} from 'node:timers/promises';
@@ -67,7 +68,8 @@ export async function discoverRecordingCorrespondences(reader:MusicBrainzSqlRead
    EXISTS(SELECT 1 FROM musicbrainz.release_group_secondary_type_join j JOIN musicbrainz.release_group_secondary_type t ON t.id=j.secondary_type WHERE j.release_group=g.id AND t.name='Live') live
    FROM musicbrainz.release r JOIN musicbrainz.release_group g ON g.id=r.release_group WHERE r.gid=ANY($1::uuid[])`,[releases.slice(i,i+256)]))releaseFacts.set(r.id,{groupId:r.group_id,live:r.live});
   for(const o of [...observations,...songObservations])if(o.edition){const facts=releaseFacts.get(o.edition.id);if(!facts)throw new MusicBrainzSqlError('invalid-data');Object.assign(o.edition,facts);}
-  const recordings=[...new Set([...observations,...songObservations].map(o=>o.recordingId))],works=[],isrcs=new Map<string,string[]>();
+  const taggedRecordings=await readTaggedRecordings(session,artist.id,tracks);
+  const recordings=[...new Set([...observations,...songObservations,...taggedRecordings.flatMap(p=>p.observations)].map(o=>o.recordingId))],works=[],isrcs=new Map<string,string[]>();
   for(let i=0;i<recordings.length;i+=256)for(const row of await session.query<{id:string;isrc:string}>('SELECT r.gid::text id,i.isrc FROM musicbrainz.recording r JOIN musicbrainz.isrc i ON i.recording=r.id WHERE r.gid=ANY($1::uuid[])',[recordings.slice(i,i+256)]))isrcs.set(row.id,[...(isrcs.get(row.id)??[]),row.isrc]);
   for(const o of observations)o.isrcs=[...new Set(isrcs.get(o.recordingId)??[])].sort();
   for(let i=0;i<recordings.length;i+=256){
@@ -81,14 +83,15 @@ export async function discoverRecordingCorrespondences(reader:MusicBrainzSqlRead
    works.push(...rows);
   }
   const completeEditions=await readCompleteEditions(session,artist.id,albumTracks,observations);
-  return {completeEditions,albumTracks,policy:recordingCorrespondencePolicy,popularFactsVersion:4,generation:snapshotKey(session.snapshot),artistId,listenGidExceptions,
+  return {taggedRecordings,completeEditions,albumTracks,policy:recordingCorrespondencePolicy,popularFactsVersion:4,generation:snapshotKey(session.snapshot),artistId,listenGidExceptions,
    ...(Object.keys(workGidExceptions).length?{workGidExceptions}:{}),
    ...(artistEquivalence?{artistEquivalence}:{}),tracks,observations,songObservations,works,rowsRead:read};
  },onProgress);
  // CPU matching is outside the read transaction, so large repertoires do not
  // hold an idle SQL snapshot while normalizing/comparing candidate evidence.
  signal?.throwIfAborted();await setImmediate();onProgress?.();
- const decisions=recordingConsensus(tracks,result.observations,result.albumTracks,result.completeEditions);
+ const decisions=recordingConsensus(tracks,result.observations,result.albumTracks,result.completeEditions).map((d,i)=>
+  applyTaggedRecording(tracks[i]!,d,result.taggedRecordings.find(p=>p.original===tracks[i]!.recordingId?.trim().toLowerCase()),result.observations));
  for(const d of decisions)if(d.sharedIsrc){const linked=result.works.filter(w=>d.candidates.includes(w.recording));if(new Set(linked.map(w=>w.work)).size>1||linked.some(w=>w.partial)){d.recordingId=null;d.observation=null;d.sharedIsrc=null;d.equivalentRecordings=[];d.reason='ambiguous_recording';}}
  signal?.throwIfAborted();onProgress?.();return {...result,decisions};
 }

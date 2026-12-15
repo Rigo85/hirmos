@@ -3,7 +3,7 @@ import {cleanedCorrespondenceTitle} from './correspondence-title-normalization.j
 import {correspondenceTitle,corroboratingTitle} from './release-correspondence.js';
 import {compatibleDuration} from './edition-duration.js';
 import {assessLocalEdition,type EditionObservation} from './local-edition-evidence.js';
-export const recordingCorrespondencePolicy='artist-recording-consensus-v7';
+export const recordingCorrespondencePolicy='artist-recording-consensus-v8';
 export interface CorrespondenceTrack {id:string;title:string;album?:string;durationMs:number;artistNames?:string[];trackNumber?:number|null;discNumber?:number|null;sourceId?:string;albumId?:string|null;fingerprint?:string;artistConfirmed?:boolean;recordingId?:string|null}
 export interface RecordingObservation {
  recordingId:string;title:string;version:string;durationMs:number;creditNames?:string[];isrcs?:string[];
@@ -42,7 +42,7 @@ export function recordingConsensus(local:readonly CorrespondenceTrack[],observat
   const isrcById=ids.map(id=>new Set(supported.filter(o=>o.recordingId===id).flatMap(o=>o.isrcs??[]).filter(c=>/^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$/.test(c))));
   const commonIsrc=ids.length>1&&ids.length<=50?[...(isrcById[0]??[])].filter(c=>isrcById.every(s=>s.has(c))).sort()[0]:undefined;
   const chosen=ids.length===1||commonIsrc?[...supported].sort(compareEvidence)[0]!:null;
-  return {trackId:t.id,recordingId:chosen?.recordingId??null,observation:chosen,candidates:ids,
+  return {trackId:t.id,taggedRecording:null as {original:string;current:string|null;outcome:string}|null,recordingId:chosen?.recordingId??null,observation:chosen,candidates:ids,
    normalization:exact.length?[]:chosen?cleanedCorrespondenceTitle(t.title,{...t,creditNames:chosen.creditNames}).steps:[],
    sharedIsrc:commonIsrc??null,equivalentRecordings:commonIsrc?ids.map(id=>supported.filter(o=>o.recordingId===id).sort(compareEvidence)[0]!):[],
    albumConsensus:album??null,

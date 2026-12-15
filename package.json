@@ -77,7 +77,8 @@
     "test:scrobbling:pg": "node scripts/test-scrobbling.mjs",
     "test:scrobbling-resilience:pg": "node scripts/test-scrobbling-resilience.mjs",
     "test:listenbrainz-gate:pg": "node scripts/test-listenbrainz-gate.mjs",
-    "test:recording-batch:pg": "node scripts/test-recording-batch.mjs"
+    "test:recording-batch:pg": "node scripts/test-recording-batch.mjs",
+    "test:identity-revalidation:pg": "node scripts/test-identity-revalidation.mjs"
   },
   "allowScripts": {
     "@parcel/watcher@2.6.0": true,

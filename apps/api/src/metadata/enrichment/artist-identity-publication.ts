@@ -95,13 +95,20 @@ export async function publishArtistIdentity(db:Database,p:PreparedArtist,candida
     if(decision.status==='pending')return p.context.confirmedIdentities.some(i=>i.authority==='manual'&&i.reference.namespace==='musicbrainz')?{status:'retained',reason:'manual_confirmation',links:0}:{status:'pending',reason:decision.reason,links:0};
     const candidate=decision.candidate;
     const mb=links.find(l=>l.namespace==='musicbrainz'&&l.state==='confirmed');
-    const renewable=(l:typeof links[number])=>complete&&automatic(l)&&l.state!=='revoked'&&(l.local_identity_revision===p.context.identityRevision||l.suspension_reason==='normalized-union')
-      &&(l.state==='needs_review'||l.reviewer!==`automatic:${artistIdentityPolicy}`)
+    // A new complete proof can reaffirm an automatic identity after catalog edits.
+    // Equality of the old context hash is not continuity; equality of the proved ID is.
+    const renewable=(l:typeof links[number])=>complete&&automatic(l)&&l.state!=='revoked'
+      &&refs.some(r=>r.namespace===l.namespace&&r.id===l.external_id)
+      &&(l.state==='needs_review'||l.local_identity_revision!==p.context.identityRevision||l.reviewer!==`automatic:${artistIdentityPolicy}`)
       ||!!mb&&l.namespace!=='musicbrainz'&&l.state==='revoked'
       &&l.reason.startsWith(`Dependent link revoked by identity correction ${mb.review_id}:`);
+    // A retired automatic secondary namespace is not authority over the current
+    // primary proof. Keep it suspended, without reviving or deleting its receipt.
+    const retiredSecondary=(l:typeof links[number])=>complete&&automatic(l)&&l.state==='needs_review'
+      &&l.namespace!==candidate.reference.namespace&&!refs.some(r=>r.namespace===l.namespace);
     // A manual revocation/invalidated review is a stop, not permission to repair
     // it automatically. Missing namespaces may extend a compatible confirmation.
-    if(links.some(l=>!renewable(l)&&(l.state!=='confirmed'||l.local_identity_revision!==p.context.identityRevision))
+    if(links.some(l=>!renewable(l)&&!retiredSecondary(l)&&(l.state!=='confirmed'||l.local_identity_revision!==p.context.identityRevision))
       ||refs.some(r=>links.some(l=>!renewable(l)&&l.namespace===r.namespace&&l.external_id!==r.id)))
       return {status:'pending',reason:'existing_decision',links:0};
     if(refs.some(r=>r.kind!=='artist')||new Set(refs.map(r=>r.namespace)).size!==refs.length)

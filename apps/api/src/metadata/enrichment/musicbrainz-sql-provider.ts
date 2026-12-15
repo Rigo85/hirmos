@@ -10,7 +10,7 @@ export class MusicBrainzSqlIdentityProvider implements MetadataProvider {
  readonly id='musicbrainz-identity';readonly capabilities=['identity'] as const;
  readonly identitySchedule='on-change' as const;
  readonly execution='local-sql' as const;
- readonly implementationRevision='sql-identity-v4-diagnostics-3';
+ readonly implementationRevision='sql-identity-v4-revalidation-4';
  constructor(private readonly reader:MusicBrainzSqlReader|null){}
  async generation(signal?:AbortSignal){
   if(!this.reader)throw new MusicBrainzSqlError('not-ready');

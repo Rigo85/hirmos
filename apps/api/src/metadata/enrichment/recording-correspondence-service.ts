@@ -45,7 +45,7 @@ export class RecordingCorrespondenceService implements RecordingCorrespondences 
    return {tracks,albumTracks,reviewedIds:[...new Set(refs.rows.map(r=>r.id))],reviewedWorks:[...new Set(refs.rows.flatMap(r=>r.work?[r.work]:[]))].sort()};
   });
   const result=await discoverRecordingCorrespondences(this.reader,identity.reference.id,
-   tracks.map(t=>({id:t.remote_track_id,title:t.title,album:t.album_name,durationMs:t.duration_ms,artistNames:[p.context.name,...p.context.aliases,t.artist_name],trackNumber:t.track_number,discNumber:t.disc_number})),signal,progress,reviewedIds,reviewedWorks,
+   tracks.map(t=>({id:t.remote_track_id,title:t.title,album:t.album_name,durationMs:t.duration_ms,artistNames:[p.context.name,...p.context.aliases,t.artist_name],trackNumber:t.track_number,discNumber:t.disc_number,recordingId:t.musicbrainz_recording_id})),signal,progress,reviewedIds,reviewedWorks,
    albumTracks.map(t=>({id:t.remote_track_id,sourceId:t.source_id,albumId:t.remote_album_id,fingerprint:recordingFingerprint(t),
     artistConfirmed:!!t.remote_artist_id&&p.context.memberIds.includes(t.remote_artist_id),recordingId:t.musicbrainz_recording_id,
     title:t.title,album:t.album_name,durationMs:t.duration_ms,trackNumber:t.track_number,discNumber:t.disc_number})));
@@ -91,9 +91,9 @@ export class RecordingCorrespondenceService implements RecordingCorrespondences 
      selectionRevision:p.context.selectionRevision,trackId:d.trackId,expectedTargetRevision:current.revision,
      expectedIdentityRevision:p.context.identityRevision,expectedTrackFingerprint:recordingFingerprint(t),expectedLinkRevision:link?.revision??null,
      reference,action:'confirm',reviewer:automaticPrefix+recordingCorrespondencePolicy,
-     reason:'Artist-wide recording evidence: '+(d.sharedIsrc?'shared ISRC '+d.sharedIsrc:'unique recording')+'; local edition '+(d.albumConsensus?'complete edition consensus':d.localEdition.reason)+'; title, performance and duration corroborated. SQL snapshot '+result.generation,
+     reason:(d.taggedRecording?'Validated source recording tag '+d.taggedRecording.original+' ('+d.taggedRecording.outcome+'); ':'Artist-wide recording evidence: ')+(d.sharedIsrc?'shared ISRC '+d.sharedIsrc:'unique recording')+'; local edition '+(d.albumConsensus?'complete edition consensus':d.localEdition.reason)+'; title and performance corroborated; '+(d.observation.durationMs>0?'duration compatible':'duration absent in MusicBrainz, not synthesized')+'. SQL snapshot '+result.generation,
      evidence:[...new Map(references.map(r=>[JSON.stringify(r),r])).values()].map(reference=>({sha256:sha,reference})),songReference,recordingEquivalence:equivalent,
-     editionDuration:release&&edition?{...(d.albumConsensus?{albumContext:d.albumConsensus.context}:{}),release,sha256:sha,durationMs:d.observation.durationMs,disc:edition.disc,position:edition.position,
+     editionDuration:release&&edition&&d.observation.durationMs>0?{...(d.albumConsensus?{albumContext:d.albumConsensus.context}:{}),release,sha256:sha,durationMs:d.observation.durationMs,disc:edition.disc,position:edition.position,
       correspondence:'recording',recording:reference,trackId:edition.trackId}:null});
    }
    await new RecordingIdentityRepository(db).reviewAll(reviews,heartbeat);
