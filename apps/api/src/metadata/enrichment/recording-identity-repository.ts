@@ -4,6 +4,8 @@ import type {Database} from '../../db/database.js';
 import type {ArtistContext,ExternalReference,SongReference} from './contracts.js';
 import {catalogTransaction,prepareArtist,transactionDatabase} from './catalog-context.js';
 import {compatibleDuration,type EditionDuration} from './edition-duration.js';
+import {recordingCatalogColumns,recordingFingerprint,albumFingerprint,type RecordingCatalogRow} from './recording-catalog.js';
+export {recordingCatalogColumns,recordingFingerprint,type RecordingCatalogRow} from './recording-catalog.js';
 import {manualLinks} from './manual-identity.js';
 
 const text=z.string().trim().min(1).max(4000).regex(/^[^\x00-\x1f\x7f]+$/),id=text.max(500);
@@ -18,7 +20,7 @@ const reviewSchema=z.object({requestId:z.uuid(),sourceId:z.uuid(),requestedId:id
   expectedLinkRevision:revision.nullable(),reference,action:z.enum(['confirm','revoke']),reviewer:text.max(200),reason:text,
   recordingEquivalence:equivalenceSchema.nullable().optional(),
   songReference:songReference.nullable().optional(),originalAlbum:z.boolean().optional(),versionLabel:text.max(200).nullable().optional(),
-  editionDuration:z.object({release:z.object({namespace,kind:z.literal('release'),id}).strict(),sha256:digest,
+  editionDuration:z.object({albumContext:z.object({albumId:id,fingerprint:digest}).strict().optional(),release:z.object({namespace,kind:z.literal('release'),id}).strict(),sha256:digest,
     durationMs:z.number().int().positive().max(86400000),disc:z.number().int().positive().max(1000),
     position:z.number().int().positive().max(10000),correspondence:z.literal('recording').optional(),
     recording:reference.optional(),trackId:z.uuid().optional()}).strict().nullable().optional(),
@@ -38,16 +40,6 @@ const reviewSchema=z.object({requestId:z.uuid(),sourceId:z.uuid(),requestedId:id
       &&e.reference.namespace===v.reference.namespace&&e.reference.id===v.reference.id));
 export type RecordingIdentityReview=z.infer<typeof reviewSchema>;
 export class RecordingIdentityConflict extends Error{constructor(){super('Recording identity review conflicts with current evidence or catalog');}}
-export interface RecordingCatalogRow {
-  source_id:string;remote_track_id:string;remote_artist_id:string|null;title:string;artist_name:string;album_name:string;
-  remote_album_id:string|null;duration_ms:number;track_number:number|null;disc_number:number|null;
-  musicbrainz_recording_id:string|null;missing_since:Date|null;
-}
-export const recordingCatalogColumns='source_id,remote_track_id,remote_artist_id,title,artist_name,album_name,remote_album_id,duration_ms,track_number,disc_number,musicbrainz_recording_id,missing_since';
-export function recordingFingerprint(t:RecordingCatalogRow):string{return createHash('sha256').update(JSON.stringify([
-  t.source_id,t.remote_track_id,t.remote_artist_id,t.title,t.artist_name,t.album_name,t.remote_album_id,t.duration_ms,
-  t.track_number,t.disc_number,t.musicbrainz_recording_id,t.missing_since===null,
-])).digest('hex');}
 interface ReviewedReference {trackId:string;reference:ExternalReference;reviewId:string;fingerprint:string;
   songReference:SongReference|null;originalAlbum:boolean;versionLabel:string|null;editionDuration:EditionDuration|null;equivalenceKey?:string}
 
@@ -83,6 +75,11 @@ export class RecordingIdentityRepository {
         WHERE source_id=$1 AND remote_artist_id=$2 AND namespace=$3 AND state='confirmed' AND effective_active AND local_identity_revision=$4`,
       [v.sourceId,p.artistId,v.reference.namespace,p.context.identityRevision])).rows[0];
       if(!artist)throw new RecordingIdentityConflict();
+      if(v.action==='confirm'&&v.editionDuration?.albumContext){
+       const a=v.editionDuration.albumContext;
+       const rows=(await tx.query<RecordingCatalogRow>(`SELECT ${recordingCatalogColumns} FROM catalog_tracks WHERE source_id=$1 AND remote_album_id=$2 AND missing_since IS NULL ORDER BY remote_track_id`,[v.sourceId,a.albumId])).rows;
+       if(t.remote_album_id!==a.albumId||albumFingerprint(rows)!==a.fingerprint)throw new RecordingIdentityConflict();
+      }
       const keys=[v.sourceId,v.trackId,v.reference.namespace];
       const current=(await tx.query<{revision:string;external_id:string;state:string;song_reference:SongReference|null}>(`SELECT l.revision::text,r.external_id,l.state,r.song_reference
         FROM metadata_recording_identity_links l JOIN metadata_recording_identity_reviews r ON r.request_id=l.review_id
@@ -129,9 +126,16 @@ export async function reviewedRecordingReferences(tx:Pick<Database,'query'>,cont
      WHERE l.source_id=$1 AND l.remote_track_id=ANY($2::text[]) AND l.state='confirmed'
        AND ((a.remote_artist_id=r.remote_artist_id AND a.local_identity_revision=$3) OR a.review_id=ANY($4::uuid[]))`,
     [context.sourceId,tracks.map(t=>t.remote_track_id),context.identityRevision,manualReceipts])).rows;
+  const albumIds=[...new Set(rows.flatMap(r=>r.edition_duration?.albumContext?[r.edition_duration.albumContext.albumId]:[]))];
+  const albumRows=albumIds.length?(await tx.query<RecordingCatalogRow>(`SELECT ${recordingCatalogColumns} FROM catalog_tracks WHERE source_id=$1 AND remote_album_id=ANY($2::text[]) AND missing_since IS NULL ORDER BY remote_track_id`,[context.sourceId,albumIds])).rows:[];
+  const albumGroups=new Map<string,RecordingCatalogRow[]>();
+  for(const t of albumRows){const group=albumGroups.get(t.remote_album_id!)??[];group.push(t);albumGroups.set(t.remote_album_id!,group);}
+  const albumHashes=new Map([...albumGroups].map(([id,rows])=>[id,albumFingerprint(rows)]));
   const inventory=new Map(tracks.map(t=>[t.remote_track_id,t]));
-  return rows.flatMap(r=>{
+  return rows.flatMap<ReviewedReference>(r=>{
     const track=inventory.get(r.remote_track_id);
+    const dependency=r.edition_duration?.albumContext;
+    if(dependency&&(track?.remote_album_id!==dependency.albumId||albumHashes.get(dependency.albumId)!==dependency.fingerprint))return [];
     if(!track||track.missing_since||!track.remote_artist_id||!context.memberIds.includes(track.remote_artist_id)
       ||recordingFingerprint(track)!==r.track_fingerprint||!context.confirmedIdentities.some(c=>
         c.reference.namespace===r.namespace&&c.evidenceIds.includes(`review:${r.artist_review_id}`)))return [];

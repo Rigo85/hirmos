@@ -12,9 +12,14 @@ export interface LocalEditionEvidence {
 }
 /** Remove only packaging labels, never a performance/date/place. In particular
  * "Live at ..." and "Alive ..." are neither equivalent nor stripped. */
+const packaging=/^(?:(?:(?:19|20)\d{2}\s+)?(?:remaster(?:ed)?|remasterizad[oa]|reissue)(?:\s+(?:19|20)\d{2})?|super deluxe(?: edition)?|(?:deluxe|expanded|special|anniversary) edition)$/;
 export function localAlbumKey(value:string):string {
  return value.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[‘’ʼ]/g,"'")
   .replace(/[‐‑‒–—]/g,'-')
+  .replace(/\(([^()]*)\)|\[([^\[\]]*)\]/g,(label,a:string|undefined,b:string|undefined)=>{
+   const parts=(a??b??'').split(/\s*\/\s*/);
+   return parts.length>1&&parts.every(p=>packaging.test(p.trim()))?'':label;
+  })
   .replace(/[([]\s*(?:(?:cd|disc|disk)\s*\d+|(?:(?:19|20)\d{2}\s+)?(?:remaster(?:ed)?|remasterizad[oa]|reissue)(?:\s+(?:19|20)\d{2})?|super deluxe(?: edition)?|(?:deluxe|expanded|special|anniversary) edition)\s*[)\]]/g,'')
   .replace(/\s+(?:-\s+)?(?:cd|disc|disk)\s*\d+$/,'')
   .replace(/[^\p{L}\p{N}]/gu,'');

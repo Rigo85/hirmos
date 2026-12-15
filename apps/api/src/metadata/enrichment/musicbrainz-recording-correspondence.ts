@@ -1,3 +1,4 @@
+import {readCompleteEditions} from './musicbrainz-complete-editions.js';
 import {cleanedCorrespondenceTitle} from './correspondence-title-normalization.js';
 import {setImmediate} from 'node:timers/promises';
 import type {MusicBrainzSqlReader} from './musicbrainz-sql-session.js';
@@ -6,7 +7,7 @@ import {recordingConsensus,recordingCorrespondencePolicy,type CorrespondenceTrac
 import {correspondenceTitle} from './release-correspondence.js';
 import {songTitle} from './popular-song-policy.js';
 import {resolveMusicBrainzGids} from './musicbrainz-gid-resolution.js';
-export async function discoverRecordingCorrespondences(reader:MusicBrainzSqlReader,artistId:string,tracks:CorrespondenceTrack[],signal?:AbortSignal,onProgress?:()=>void,reviewedIds:readonly string[]=[],reviewedWorks:readonly string[]=[]){
+export async function discoverRecordingCorrespondences(reader:MusicBrainzSqlReader,artistId:string,tracks:CorrespondenceTrack[],signal?:AbortSignal,onProgress?:()=>void,reviewedIds:readonly string[]=[],reviewedWorks:readonly string[]=[],albumTracks:CorrespondenceTrack[]=[]){
  const result=await reader.read(Infinity,signal,async session=>{
   const resolution=(await resolveMusicBrainzGids(session,'artist',[artistId])).get(artistId.toLowerCase())!;
   if(resolution.rowId===null||!resolution.current)throw new MusicBrainzSqlError('identity-review');
@@ -79,14 +80,15 @@ export async function discoverRecordingCorrespondences(reader:MusicBrainzSqlRead
     JOIN musicbrainz.work w ON w.id=rw.entity1 WHERE r.gid=ANY($1::uuid[]) AND lt.name='performance'`,[recordings.slice(i,i+256)]);
    works.push(...rows);
   }
-  return {policy:recordingCorrespondencePolicy,popularFactsVersion:4,generation:snapshotKey(session.snapshot),artistId,listenGidExceptions,
+  const completeEditions=await readCompleteEditions(session,artist.id,albumTracks,observations);
+  return {completeEditions,albumTracks,policy:recordingCorrespondencePolicy,popularFactsVersion:4,generation:snapshotKey(session.snapshot),artistId,listenGidExceptions,
    ...(Object.keys(workGidExceptions).length?{workGidExceptions}:{}),
    ...(artistEquivalence?{artistEquivalence}:{}),tracks,observations,songObservations,works,rowsRead:read};
  },onProgress);
  // CPU matching is outside the read transaction, so large repertoires do not
  // hold an idle SQL snapshot while normalizing/comparing candidate evidence.
  signal?.throwIfAborted();await setImmediate();onProgress?.();
- const decisions=recordingConsensus(tracks,result.observations);
+ const decisions=recordingConsensus(tracks,result.observations,result.albumTracks,result.completeEditions);
  for(const d of decisions)if(d.sharedIsrc){const linked=result.works.filter(w=>d.candidates.includes(w.recording));if(new Set(linked.map(w=>w.work)).size>1||linked.some(w=>w.partial)){d.recordingId=null;d.observation=null;d.sharedIsrc=null;d.equivalentRecordings=[];d.reason='ambiguous_recording';}}
  signal?.throwIfAborted();onProgress?.();return {...result,decisions};
 }

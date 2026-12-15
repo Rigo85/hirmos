@@ -1,4 +1,5 @@
 export interface EditionDuration {
+  albumContext?: {albumId:string;fingerprint:string};
   release: { namespace: string; kind: 'release'; id: string };
   sha256: string;
   durationMs: number;

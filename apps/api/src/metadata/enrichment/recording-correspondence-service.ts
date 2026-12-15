@@ -29,7 +29,7 @@ export class RecordingCorrespondenceService implements RecordingCorrespondences 
   const identity=p.context.confirmedIdentities.find(i=>i.reference.namespace==='musicbrainz');
   if(!identity)return null;
   if(!this.reader)throw new MusicBrainzSqlError('not-ready');
-  const {tracks,reviewedIds,reviewedWorks}=await catalogTransaction(this.db,p.sourceId,p.epoch,async tx=>{
+  const {tracks,albumTracks,reviewedIds,reviewedWorks}=await catalogTransaction(this.db,p.sourceId,p.epoch,async tx=>{
    const tracks=(await tx.query<RecordingCatalogRow>(`SELECT ${recordingCatalogColumns}
    FROM catalog_tracks WHERE source_id=$1 AND missing_since IS NULL AND remote_artist_id=ANY($2::text[])
    ORDER BY remote_track_id`,[p.sourceId,p.context.memberIds])).rows;
@@ -38,10 +38,16 @@ export class RecordingCorrespondenceService implements RecordingCorrespondences 
     JOIN metadata_recording_identity_reviews r ON r.request_id=l.review_id
     WHERE l.source_id=$1 AND l.namespace='musicbrainz' AND l.state='confirmed' AND l.remote_track_id=ANY($2::text[])
     ORDER BY id,work`,[p.sourceId,tracks.map(t=>t.remote_track_id)]);
-   return {tracks,reviewedIds:[...new Set(refs.rows.map(r=>r.id))],reviewedWorks:[...new Set(refs.rows.flatMap(r=>r.work?[r.work]:[]))].sort()};
+   const albumTracks=(await tx.query<RecordingCatalogRow>(`SELECT ${recordingCatalogColumns} FROM catalog_tracks
+    WHERE source_id=$1 AND missing_since IS NULL AND remote_album_id=ANY($2::text[]) ORDER BY remote_track_id`,
+    [p.sourceId,[...new Set(tracks.flatMap(t=>t.remote_album_id?[t.remote_album_id]:[]))]])).rows;
+   return {tracks,albumTracks,reviewedIds:[...new Set(refs.rows.map(r=>r.id))],reviewedWorks:[...new Set(refs.rows.flatMap(r=>r.work?[r.work]:[]))].sort()};
   });
   const result=await discoverRecordingCorrespondences(this.reader,identity.reference.id,
-   tracks.map(t=>({id:t.remote_track_id,title:t.title,album:t.album_name,durationMs:t.duration_ms,artistNames:[p.context.name,...p.context.aliases,t.artist_name],trackNumber:t.track_number,discNumber:t.disc_number})),signal,progress,reviewedIds,reviewedWorks);
+   tracks.map(t=>({id:t.remote_track_id,title:t.title,album:t.album_name,durationMs:t.duration_ms,artistNames:[p.context.name,...p.context.aliases,t.artist_name],trackNumber:t.track_number,discNumber:t.disc_number})),signal,progress,reviewedIds,reviewedWorks,
+   albumTracks.map(t=>({id:t.remote_track_id,sourceId:t.source_id,albumId:t.remote_album_id,fingerprint:recordingFingerprint(t),
+    artistConfirmed:!!t.remote_artist_id&&p.context.memberIds.includes(t.remote_artist_id),recordingId:t.musicbrainz_recording_id,
+    title:t.title,album:t.album_name,durationMs:t.duration_ms,trackNumber:t.track_number,discNumber:t.disc_number})));
   const {listenGidExceptions,...discovery}=result;
   const document={...discovery,...(Object.keys(listenGidExceptions).length?{listenGidExceptions}:{}),identity,input:tracks.map(t=>({trackId:t.remote_track_id,fingerprint:recordingFingerprint(t)}))};
   const encoded=JSON.stringify(document),sha=createHash('sha256').update(encoded).digest('hex');
@@ -86,9 +92,9 @@ export class RecordingCorrespondenceService implements RecordingCorrespondences 
      selectionRevision:p.context.selectionRevision,trackId:d.trackId,expectedTargetRevision:current.revision,
      expectedIdentityRevision:p.context.identityRevision,expectedTrackFingerprint:recordingFingerprint(t),expectedLinkRevision:link?.revision??null,
      reference,action:'confirm',reviewer:automaticPrefix+recordingCorrespondencePolicy,
-     reason:'Artist-wide recording evidence: '+(d.sharedIsrc?'shared ISRC '+d.sharedIsrc:'unique recording')+'; local edition '+d.localEdition.reason+'; title, performance and duration corroborated. SQL snapshot '+result.generation,
+     reason:'Artist-wide recording evidence: '+(d.sharedIsrc?'shared ISRC '+d.sharedIsrc:'unique recording')+'; local edition '+(d.albumConsensus?'complete edition consensus':d.localEdition.reason)+'; title, performance and duration corroborated. SQL snapshot '+result.generation,
      evidence:[...new Map(references.map(r=>[JSON.stringify(r),r])).values()].map(reference=>({sha256:sha,reference})),songReference,recordingEquivalence:equivalent,
-     editionDuration:release&&edition?{release,sha256:sha,durationMs:d.observation.durationMs,disc:edition.disc,position:edition.position,
+     editionDuration:release&&edition?{...(d.albumConsensus?{albumContext:d.albumConsensus.context}:{}),release,sha256:sha,durationMs:d.observation.durationMs,disc:edition.disc,position:edition.position,
       correspondence:'recording',recording:reference,trackId:edition.trackId}:null});
    }
   }};
