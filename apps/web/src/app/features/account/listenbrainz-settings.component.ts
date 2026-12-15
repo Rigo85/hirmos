@@ -16,9 +16,19 @@ import type {ListenBrainzStatus} from '@hirmos/contracts';
     @if(status();as state){
       @if(state.connected){
         <p><strong>{{state.username}}</strong> · Desde {{state.enabledAt|date:'dd/MM/yyyy HH:mm'}}</p>
-        @if(state.suspended){<p role="alert">ListenBrainz rechazó la autorización. Desvincula y vuelve a conectar con un token válido.</p>}
-        <p>{{state.sent}} enviadas · {{state.pending}} pendientes · {{state.held}} retenidas</p>
+        @if(state.suspended){<p role="alert">ListenBrainz rechazó la autorización. Renueva el token: las escuchas nuevas siguen guardándose y la cola se conserva.</p>}
+        <p>{{state.sent}} aceptadas por ListenBrainz · {{state.pending}} pendientes · {{state.held}} retenidas</p>
         @if(state.held){<p>Hay escuchas que no pudieron enviarse. Se conservan para revisión y no se reintentan indefinidamente.</p>}
+        <p>ListenBrainz puede tardar en mostrar las escuchas que ya aceptó.</p>
+        @if(state.oldestPendingAt){<p>Pendiente más antigua: {{state.oldestPendingAt|date:'dd/MM/yyyy HH:mm'}}</p>}
+        @if(state.uncertain){<p>{{state.uncertain}} con respuesta no confirmada. Su recuperación conserva el envío original.</p>}
+        @if(state.lastError){<p>Último estado: {{failureText(state.lastError)}}</p>}
+        <form [formGroup]="renewForm" (ngSubmit)="renew()">
+          <div class="form-field"><label for="lb-renew-token">Renovar token de {{state.username}}</label>
+            <input id="lb-renew-token" type="password" autocomplete="off" spellcheck="false" maxlength="256" formControlName="token" /></div>
+          <button class="outline-button" [disabled]="busy()||renewForm.invalid">Renovar sin cancelar la cola</button>
+        </form>
+        @if(state.held){<button class="outline-button" [disabled]="busy()||state.suspended" (click)="retryHeld()">Reintentar escuchas retenidas</button>}
         <p>Desvincular cancela los envíos pendientes. No borra lo que ya recibió ListenBrainz; un envío en curso puede terminar.</p>
         <div class="actions"><button class="outline-button" [disabled]="busy()||loading()" (click)="disconnect()">Desvincular y detener envíos</button>
         <button class="outline-button" [disabled]="busy()||loading()" (click)="load()">Actualizar estado</button></div>
@@ -45,6 +55,36 @@ export class ListenBrainzSettingsComponent {
   protected readonly loading=signal(false);protected readonly busy=signal(false);
   protected readonly error=signal('');protected readonly notice=signal('');
   protected readonly form=new FormGroup({token:new FormControl('',{nonNullable:true,validators:[Validators.required,Validators.minLength(16),Validators.maxLength(256)]}),consent:new FormControl(false,{nonNullable:true,validators:[Validators.requiredTrue]})});
+  protected readonly renewForm=new FormGroup({token:new FormControl('',{nonNullable:true,validators:[Validators.required,Validators.minLength(16),Validators.maxLength(256)]})});
+  private retryRequestId:string|null=null;
+  protected failureText(code:string):string{
+    if(code.startsWith('database_')||code==='gate_wait')return 'Esperando recuperación de la base de datos';
+    if(code==='gate_cooldown')return 'Esperando el turno de envío';
+    if(code==='gate_recovery_required')return 'El administrador debe revisar un envío interrumpido del servicio';
+    if(code==='metadata_wait')return 'Esperando la identificación de la canción';
+    if(code==='authorization')return 'Token rechazado';
+    if(code==='delivery_uncertain')return 'Se agotó la recuperación sin confirmar la respuesta';
+    if(code==='retry_exhausted')return 'Se agotaron los intentos de envío';
+    if(code==='invalid_response')return 'ListenBrainz devolvió una respuesta que no pudimos validar';
+    return 'No se confirmó la entrega; la escucha sigue guardada';
+  }
+  protected async renew():Promise<void>{
+    if(this.busy()||this.renewForm.invalid)return;this.busy.set(true);this.error.set('');this.notice.set('');
+    const token=this.renewForm.controls.token.value.trim();this.renewForm.reset();
+    try{this.status.set(await firstValueFrom(this.http.post<ListenBrainzStatus>('/api/account/listenbrainz/credential',
+      {token,requestId:crypto.randomUUID()}).pipe(timeout(15000))));this.notice.set('Token renovado. La cola se conserva; puedes reintentar las retenidas.');}
+    catch(error){this.error.set(error instanceof HttpErrorResponse&&error.error?.code==='ACCOUNT_MISMATCH'?
+      'El token pertenece a otra cuenta de ListenBrainz. La cola no se ha cambiado.':'No pudimos renovar el token. La cola se conserva.');}
+    finally{this.busy.set(false);}
+  }
+  protected async retryHeld():Promise<void>{
+    if(this.busy())return;this.busy.set(true);this.error.set('');this.notice.set('');this.retryRequestId??=crypto.randomUUID();
+    try{const result=await firstValueFrom(this.http.post<{recovered:number;status:ListenBrainzStatus}>('/api/account/listenbrainz/retry',
+      {requestId:this.retryRequestId}).pipe(timeout(15000)));this.status.set(result.status);this.retryRequestId=null;
+      this.notice.set(`${result.recovered} escuchas preparadas para reintentar. Las aceptadas no se vuelven a enviar.`);}
+    catch{this.error.set('No pudimos confirmar la recuperación. Puedes repetirla; las escuchas se conservan.');}
+    finally{this.busy.set(false);}
+  }
   constructor(){void this.load();}
   protected async load():Promise<void>{
     this.loading.set(true);this.error.set('');

@@ -27,10 +27,11 @@ if(process.argv.includes('--child')){
  url.searchParams.set('options',`-c search_path=${schema} -c statement_timeout=15000 -c lock_timeout=5000`);
  const db=createDatabase(url.href),gate=new ListenBrainzDatabaseGate(db),starts=[];let checks=0;
  const pass=text=>{checks++;console.log(`PASS ${text}`);};
- const reset=()=>db.query("UPDATE metadata_http_gate SET owner=NULL,lease_until=NULL,next_at='-infinity'");
+ const reset=()=>db.query("UPDATE metadata_http_gate SET owner=NULL,lease_until=NULL,next_at='-infinity',dispatch_started=false");
  try{
   await db.query(readFileSync(new URL('../database/migrations/0039_metadata_http_gate.sql',import.meta.url),'utf8'));
   await db.query(readFileSync(new URL('../database/migrations/0052_listenbrainz_http_gate.sql',import.meta.url),'utf8'));
+  await db.query("ALTER TABLE metadata_http_gate ADD COLUMN dispatch_started boolean NOT NULL DEFAULT false");
   await db.query("DELETE FROM metadata_http_gate WHERE provider='musicbrainz'");
   assert.equal((await db.query("SELECT next_at='-infinity'::timestamptz cold FROM metadata_http_gate")).rows[0].cold,true);
   let firstDispatch=0;await gate.fetch(async()=>{firstDispatch++;return Response.json({});},endpoint);
@@ -49,7 +50,7 @@ if(process.argv.includes('--child')){
   const remaining=Number((await db.query("SELECT extract(epoch FROM next_at-clock_timestamp())*1000 ms FROM metadata_http_gate")).rows[0].ms);
   assert.ok(remaining>=2900);
   const cancel=new AbortController(),queued=gate.fetch(async()=>{cancelledCalls++;return Response.json({});},endpoint,{signal:cancel.signal});
-  await assert.rejects(queued,{reason:'rate_limited'});assert.equal(cancelledCalls,0);
+  await assert.rejects(queued,{reason:'gate_cooldown'});assert.equal(cancelledCalls,0);
   assert.ok(Number((await db.query("SELECT extract(epoch FROM next_at-clock_timestamp())*1000 ms FROM metadata_http_gate")).rows[0].ms)>2700);
   pass('HTTP quota headers persist across clients and defer without HTTP or clearing the shared cooldown');
   await reset();let unlock,entered;const held=new Promise(r=>{unlock=r;}),inside=new Promise(r=>{entered=r;});
@@ -77,8 +78,8 @@ if(process.argv.includes('--child')){
   await reset();let attempts=0;await assert.rejects(gate.fetch(async()=>{attempts++;throw Error('controlled transport failure');},endpoint));
   assert.equal(attempts,1);assert.equal((await db.query('SELECT owner IS NULL released,next_at>clock_timestamp() cooling FROM metadata_http_gate')).rows[0].cooling,true);
   await db.query('DELETE FROM metadata_http_gate');let unsafeCalls=0;
-  await assert.rejects(gate.fetch(async()=>{unsafeCalls++;return Response.json({});},endpoint),/not initialized/);assert.equal(unsafeCalls,0);
-  await assert.rejects(gate.fetch(async()=>{unsafeCalls++;return Response.json({});},new URL('https://example.invalid')),/destination/);assert.equal(unsafeCalls,0);
+  await assert.rejects(gate.fetch(async()=>{unsafeCalls++;return Response.json({});},endpoint),/gate_not_initialized/);assert.equal(unsafeCalls,0);
+  await assert.rejects(async()=>gate.fetch(async()=>{unsafeCalls++;return Response.json({});},new URL('https://example.invalid')),/destination/);assert.equal(unsafeCalls,0);
   pass('network failure retains cooldown; missing guard and wrong host fail before HTTP');
   console.log(JSON.stringify({checks,processes:2,actualStartGapsMs:gaps,externalRequests:0}));
  }finally{await db.close();await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end();}

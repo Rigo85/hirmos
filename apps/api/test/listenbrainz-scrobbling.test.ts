@@ -1,4 +1,5 @@
 import {afterEach,expect,it,vi} from 'vitest';
+import {LocalWorkError} from '../src/integrations/local-work-error.js';
 import {ListenBrainzClient,ListenBrainzError} from '../src/scrobbling/listenbrainz-client.js';
 import {ListenBrainzService,ListenBrainzWorker} from '../src/scrobbling/listenbrainz-service.js';
 import {ListenBrainzRepository} from '../src/scrobbling/listenbrainz-repository.js';
@@ -43,7 +44,7 @@ it('explicit cancellation is not retryable',async()=>{
 function fixture(){
   const cipher=new SourceCredentialCipher(Buffer.alloc(32,1).toString('base64url')),encrypted=cipher.encrypt({username:'example',password:token});
   const row={connection_id:'c',origin:'online',execution_id:'e',payload:{listen_type:'single'},attempts:1,lease_owner:'lease',token_ciphertext:encrypted.ciphertext,key_version:encrypted.keyVersion,username:'example'};
-  const repo={claim:vi.fn(async()=>row),stillActive:vi.fn(async()=>true),finish:vi.fn(async(..._args:unknown[])=>{}),connect:vi.fn(async(..._args:unknown[])=>{}),disconnect:vi.fn(async(..._args:unknown[])=>{}),status:vi.fn(async()=>({connected:false}))};
+  const repo={prepare:vi.fn(async()=>{}),beginDispatch:vi.fn(async()=>{}),deferLocal:vi.fn(async()=>{}),claim:vi.fn(async()=>row),stillActive:vi.fn(async()=>true),finish:vi.fn(async(..._args:unknown[])=>{}),connect:vi.fn(async(..._args:unknown[])=>{}),disconnect:vi.fn(async(..._args:unknown[])=>{}),status:vi.fn(async()=>({connected:false}))};
   const client={validate:vi.fn(async()=> 'example'),submit:vi.fn(async()=>{})};
   return{row,repo,client,service:new ListenBrainzService(repo as unknown as ListenBrainzRepository,cipher,client)};
 }
@@ -54,12 +55,34 @@ it('encrypts credentials before persistence and does not connect invalid credent
 });
 it('does not dispatch after opt-out, pauses authorization, retries recoverable errors with a bound',async()=>{
   const{service,repo,client,row}=fixture();repo.stillActive.mockResolvedValueOnce(false);await service.deliver();expect(client.submit).not.toHaveBeenCalled();
-  client.submit.mockRejectedValueOnce(new ListenBrainzError('authorization'));await service.deliver();expect(repo.finish).toHaveBeenLastCalledWith(row,{error:'authorization',authorization:true});
+  client.submit.mockRejectedValueOnce(new ListenBrainzError('authorization'));await service.deliver();expect(repo.finish).toHaveBeenLastCalledWith(row,{error:'authorization',authorization:true,uncertain:false});
   client.submit.mockRejectedValueOnce(new ListenBrainzError('network',true));await service.deliver();expect(repo.finish.mock.calls.at(-1)?.[1]).toHaveProperty('retryAt');
   row.attempts=8;client.submit.mockRejectedValueOnce(new ListenBrainzError('network',true));await service.deliver();expect(repo.finish.mock.calls.at(-1)?.[1]).not.toHaveProperty('retryAt');
 });
 it('does not mark an acknowledged listen failed if persisting the acknowledgement fails',async()=>{
   const{service,repo}=fixture();repo.finish.mockRejectedValueOnce(Error('database'));await expect(service.deliver()).rejects.toThrow('database');expect(repo.finish).toHaveBeenCalledOnce();
+});
+it('keeps local failures out of the HTTP failure path',async()=>{
+ const{service,repo,client,row}=fixture();client.submit.mockRejectedValueOnce(new LocalWorkError('gate_cooldown',12345));
+ await service.deliver();expect(repo.finish).not.toHaveBeenCalled();expect(repo.deferLocal).toHaveBeenCalledWith(row,'gate_cooldown',12345);
+});
+it('recovery routes enforce session ownership, strict bodies and same origin',async()=>{
+ const{service,repo}=fixture(),renew=vi.spyOn(service,'renew').mockResolvedValue();
+ const retryHeld=vi.fn(async()=>2);Object.assign(repo,{retryHeld});
+ const user='11111111-1111-4111-8111-111111111111',requestId='22222222-2222-4222-8222-222222222222';
+ app=await buildApp({config:loadConfig({NODE_ENV:'test',PUBLIC_ORIGIN:'http://localhost:4200'}),listenBrainz:service,
+  authService:{authenticate:async(value:string)=>value==='test'?{id:'session',response:{user:{id:user,email:'a@example.test',role:'user',displayName:'A'},expiresAt:new Date(Date.now()+60000).toISOString()}}:null} as unknown as AuthService});
+ const headers={cookie:'hirmos_session=test',origin:'http://localhost:4200'};
+ for(const endpoint of ['credential','retry']){
+  const payload=endpoint==='credential'?{requestId,token}:{requestId};const url='/api/account/listenbrainz/'+endpoint;
+  expect((await app.inject({method:'POST',url,payload})).statusCode).toBe(401);
+  expect((await app.inject({method:'POST',url,headers,payload:{...payload,userId:'other'}})).statusCode).toBe(400);
+  expect((await app.inject({method:'POST',url,headers:{...headers,origin:'https://other.example.test'},payload})).statusCode).toBe(403);
+  expect((await app.inject({method:'POST',url,headers,payload})).statusCode).toBe(200);
+ }
+ expect(renew).toHaveBeenCalledWith(user,token,requestId);expect(retryHeld).toHaveBeenCalledWith(user,requestId);
+ renew.mockRejectedValueOnce(Error('ACCOUNT_MISMATCH'));
+ expect((await app.inject({method:'POST',url:'/api/account/listenbrainz/credential',headers,payload:{token,requestId}})).statusCode).toBe(409);
 });
 it('drains and cancels a pending request on shutdown',async()=>{
   vi.useFakeTimers();const deliver=vi.fn(async(signal:AbortSignal)=>new Promise<boolean>(resolve=>signal.addEventListener('abort',()=>resolve(true))));

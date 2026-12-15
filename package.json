@@ -73,7 +73,11 @@
     "test:artist-groups:pg": "node scripts/test-artist-group-continuity.mjs",
     "test:normalized-unions:pg": "node scripts/test-normalized-artist-unions.mjs",
     "test:artist-group-upgrade:pg": "node scripts/test-artist-group-upgrade.mjs",
-    "test:recording-scans:pg": "node scripts/test-recording-scans.mjs"
+    "test:recording-scans:pg": "node scripts/test-recording-scans.mjs",
+    "test:scrobbling:pg": "node scripts/test-scrobbling.mjs",
+    "test:scrobbling-resilience:pg": "node scripts/test-scrobbling-resilience.mjs",
+    "test:listenbrainz-gate:pg": "node scripts/test-listenbrainz-gate.mjs",
+    "test:recording-batch:pg": "node scripts/test-recording-batch.mjs"
   },
   "allowScripts": {
     "@parcel/watcher@2.6.0": true,

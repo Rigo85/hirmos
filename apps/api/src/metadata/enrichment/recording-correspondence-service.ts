@@ -1,3 +1,4 @@
+import type {RecordingIdentityReview} from './recording-identity-repository.js';
 import {createHash,randomUUID} from 'node:crypto';
 import type {Database} from '../../db/database.js';
 import {catalogTransaction,prepareArtist,transactionDatabase,type PreparedArtist,CatalogContextChanged} from './catalog-context.js';
@@ -53,7 +54,7 @@ export class RecordingCorrespondenceService implements RecordingCorrespondences 
   const encoded=JSON.stringify(document),sha=createHash('sha256').update(encoded).digest('hex');
   return {generation:result.generation,listenGidExceptions:result.listenGidExceptions,apply:async(tx,heartbeat)=>{
    signal.throwIfAborted();const db=transactionDatabase(tx);
-   let current=await prepareArtist(db,p.sourceId,p.artistId,p.context.selectionRevision);
+   const current=await prepareArtist(db,p.sourceId,p.artistId,p.context.selectionRevision);
    if(current.revision!==p.revision)throw new CatalogContextChanged();
    const equivalent=result.artistEquivalence;
    if(equivalent?.current)await assertArtistEquivalenceAuthority(tx,p.sourceId,current.context.memberIds,[equivalent.current,...equivalent.aliases]);
@@ -64,7 +65,7 @@ export class RecordingCorrespondenceService implements RecordingCorrespondences 
     FROM metadata_recording_identity_links l JOIN metadata_recording_identity_reviews r ON r.request_id=l.review_id
     WHERE l.source_id=$1 AND l.namespace='musicbrainz' AND l.remote_track_id=ANY($2::text[])`,[p.sourceId,tracks.map(t=>t.remote_track_id)])).rows;
    const decisions=result.decisions,rows=new Map(tracks.map(t=>[t.remote_track_id,t]));
-   let renewedAt=Date.now();
+   let renewedAt=Date.now();const reviews:RecordingIdentityReview[]=[],invalidated:string[]=[];
    for(const d of decisions){
     signal.throwIfAborted();
     if(heartbeat&&Date.now()-renewedAt>=10000){await heartbeat();renewedAt=Date.now();}
@@ -74,21 +75,19 @@ export class RecordingCorrespondenceService implements RecordingCorrespondences 
     // an automatic release policy disagrees or was rerun.
     if(link&&!isAutomatic(link.reviewer))continue;
     if(!d.recordingId||!d.observation){
-     if(link?.state==='confirmed')await tx.query(`UPDATE metadata_recording_identity_links SET state='needs_review'
-      WHERE source_id=$1 AND remote_track_id=$2 AND namespace='musicbrainz'`,[p.sourceId,d.trackId]);
+     if(link?.state==='confirmed')invalidated.push(d.trackId);
      continue;
     }
     if(link?.state==='revoked')continue;
     if(link?.state==='confirmed'&&link.external_id===d.recordingId&&link.track_fingerprint===recordingFingerprint(t)
      &&identity.evidenceIds.includes(`review:${link.artist_review_id}`)&&link.evidence.some(e=>e.sha256===sha))continue;
-    current=await prepareArtist(db,p.sourceId,p.artistId,p.context.selectionRevision);
     const workRows=result.works.filter(w=>w.recording===d.recordingId||d.equivalentRecordings.some(o=>o.recordingId===w.recording)),workIds=[...new Set(workRows.map(w=>w.work))];
     const songReference=workIds.length===1&&!workRows.some(w=>w.partial)?{namespace:'musicbrainz',kind:'work' as const,id:workIds[0]!}:null;
     const reference={namespace:'musicbrainz',kind:'recording' as const,id:d.recordingId};
     const edition=d.observation.edition,release=edition?{namespace:'musicbrainz',kind:'release' as const,id:edition.id}:null;
     const equivalent=d.sharedIsrc?{isrc:d.sharedIsrc,references:d.equivalentRecordings.map(o=>({reference:{namespace:'musicbrainz',kind:'recording' as const,id:o.recordingId},editionDuration:o.edition?{release:{namespace:'musicbrainz',kind:'release' as const,id:o.edition.id},sha256:sha,durationMs:o.durationMs,disc:o.edition.disc,position:o.edition.position,correspondence:'recording' as const,recording:{namespace:'musicbrainz',kind:'recording' as const,id:o.recordingId},trackId:o.edition.trackId}:null}))}:null;
     const references=[reference,...(release?[release]:[]),...(songReference?[songReference]:[]),...(equivalent?.references.flatMap(r=>[r.reference,...(r.editionDuration?[r.editionDuration.release]:[])])??[])];
-    await new RecordingIdentityRepository(db).review({requestId:randomUUID(),sourceId:p.sourceId,requestedId:p.artistId,
+    reviews.push({requestId:randomUUID(),sourceId:p.sourceId,requestedId:p.artistId,
      selectionRevision:p.context.selectionRevision,trackId:d.trackId,expectedTargetRevision:current.revision,
      expectedIdentityRevision:p.context.identityRevision,expectedTrackFingerprint:recordingFingerprint(t),expectedLinkRevision:link?.revision??null,
      reference,action:'confirm',reviewer:automaticPrefix+recordingCorrespondencePolicy,
@@ -97,6 +96,11 @@ export class RecordingCorrespondenceService implements RecordingCorrespondences 
      editionDuration:release&&edition?{...(d.albumConsensus?{albumContext:d.albumConsensus.context}:{}),release,sha256:sha,durationMs:d.observation.durationMs,disc:edition.disc,position:edition.position,
       correspondence:'recording',recording:reference,trackId:edition.trackId}:null});
    }
+   await new RecordingIdentityRepository(db).reviewAll(reviews,heartbeat);
+   // These writes advance the catalog epoch too. Apply after the batch whose
+   // checks share the captured context; the outer exclusive guard covers both.
+   if(invalidated.length)await tx.query(`UPDATE metadata_recording_identity_links SET state='needs_review'
+    WHERE source_id=$1 AND remote_track_id=ANY($2::text[]) AND namespace='musicbrainz' AND state='confirmed'`,[p.sourceId,invalidated]);
   }};
  }
 }

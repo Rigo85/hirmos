@@ -9,7 +9,7 @@ import {prepareArtist,transactionDatabase} from '../apps/api/dist/metadata/enric
 import {ArtistIdentityRepository} from '../apps/api/dist/metadata/enrichment/artist-identity-repository.js';
 import {RecordingIdentityRepository,recordingFingerprint} from '../apps/api/dist/metadata/enrichment/recording-identity-repository.js';
 import {listenRecordingMetadata} from '../apps/api/dist/scrobbling/recording-metadata.js';
-import {captureListen} from '../apps/api/dist/scrobbling/listenbrainz-repository.js';
+import {captureListen,ListenBrainzRepository} from '../apps/api/dist/scrobbling/listenbrainz-repository.js';
 import {EnrichmentJobs} from '../apps/api/dist/metadata/enrichment/enrichment-jobs.js';
 import {EnrichmentRepository,enrichmentContextKey} from '../apps/api/dist/metadata/enrichment/enrichment-repository.js';
 import {EnrichmentCoordinator} from '../apps/api/dist/metadata/enrichment/enrichment-coordinator.js';
@@ -35,8 +35,8 @@ try{
  await db.query("UPDATE metadata_artist_identity_links SET state='confirmed' WHERE source_id=$1",[source]);
  pass('explicit alias cannot override local revocation or join separately owned artists');
  const reader={read:async(_d,_s,f)=>f({snapshot}),close:async()=>{}};
- let applied=0,prepared=0,mutateDuringPrepare=false,fail=false;
- const service={prepare:async context=>{prepared++;if(fail)throw Error('Controlled failure');if(mutateDuringPrepare)await db.query("UPDATE catalog_tracks SET title=title||' changed' WHERE source_id=$1",[source]);return {generation:snapshotKey(snapshot),apply:async tx=>{
+ let applied=0,prepared=0,mutateDuringPrepare=false,fail=false,sqlFailure=false;
+ const service={prepare:async context=>{prepared++;if(sqlFailure)throw Object.assign(Error('Controlled contention'),{code:'55P03'});if(fail)throw Error('Controlled failure');if(mutateDuringPrepare)await db.query("UPDATE catalog_tracks SET title=title||' changed' WHERE source_id=$1",[source]);return {generation:snapshotKey(snapshot),apply:async tx=>{
    applied++;const t=(await tx.query('SELECT * FROM catalog_tracks WHERE source_id=$1 AND remote_track_id=$2',[source,'track'])).rows[0];
    const l=(await tx.query('SELECT revision FROM metadata_recording_identity_links WHERE source_id=$1 AND remote_track_id=$2',[source,'track'])).rows[0];
    const current=await prepareArtist(transactionDatabase(tx),source,'artist',policy);
@@ -88,12 +88,32 @@ try{
  await db.query('UPDATE music_sources SET enabled=true WHERE id=$1',[source]);assert.equal(await scan.enqueueDue(),1);await scan.runNext('returned');
  assert.equal((await db.query('SELECT completed_key=wanted_key done,last_error FROM metadata_recording_scans')).rows[0].last_error,null);
  pass('unclaimable work closes and reopens when source returns with identical inputs');
+ // Local SQL failures have a separate finite budget and a changed input reopens them.
+ await db.query("UPDATE catalog_tracks SET duration_ms=100009 WHERE source_id=$1",[source]);await scan.enqueueDue();sqlFailure=true;
+ for(let i=0;i<20;i++){assert(await scan.runNext('local-fault'));await db.query('UPDATE metadata_recording_scans SET next_attempt_at=clock_timestamp()');}
+ assert.equal(await scan.runNext('local-exhausted'),false);
+ assert.deepEqual((await db.query('SELECT attempts,local_failures FROM metadata_recording_scans')).rows[0],{attempts:0,local_failures:20});
+ assert.equal(await scan.enqueueDue(),0);sqlFailure=false;
+ await db.query("UPDATE catalog_tracks SET duration_ms=100010 WHERE source_id=$1",[source]);assert.equal(await scan.enqueueDue(),1);await scan.runNext('new-input');
+ assert.equal((await db.query('SELECT local_failures FROM metadata_recording_scans')).rows[0].local_failures,0);
+ pass('local SQL contention has twenty deferrals, no technical attempts, and new input reopens it');
+ // One pending identity fences scans and dependent providers regardless of lane.
+ await new EnrichmentRepository(db).configureProvider({sourceId:source,provider:'identity-test',configurationRevision:'test',capabilities:['identity'],fetchEnabled:true,allowedOrigins:['test']},null);
+ await new EnrichmentRepository(db).configureProvider({sourceId:source,provider:'photo-test',configurationRevision:'test',capabilities:['image'],fetchEnabled:true,allowedOrigins:['test']},null);
+ const dependencies=new EnrichmentJobs(db,{sourceId:source,artistIds:['artist']});
+ await dependencies.enqueue(source,'artist','identity-test');await dependencies.enqueue(source,'artist','photo-test');
+ await db.query("UPDATE catalog_tracks SET duration_ms=100011 WHERE source_id=$1",[source]);
+ assert.equal(await scan.enqueueDue(),0);assert.equal(await scan.runNext('dependency'),false);assert.equal(await dependencies.claim('photo',60000,['photo-test']),null);
+ const identityJob=await dependencies.claim('identity',60000,['identity-test']);assert(identityJob);await dependencies.finish(identityJob,null,null);
+ assert.equal(await scan.enqueueDue(),1);await scan.runNext('after-identity');const photo=await dependencies.claim('photo',60000,['photo-test']);assert(photo);await dependencies.finish(photo,null,null);
+ await db.query("UPDATE metadata_enrichment_providers SET fetch_enabled=false WHERE provider IN ('identity-test','photo-test')");
+ pass('pending identity holds its dependent scan and provider, then releases both');
  const user=(await db.query("INSERT INTO users(email,display_name,role) VALUES('owner@example.test','Owner','user') RETURNING id")).rows[0].id;
  await db.query("INSERT INTO listenbrainz_connections(user_id,username,token_ciphertext,key_version,enabled_at) VALUES($1,'example',decode('00','hex'),1,clock_timestamp()-interval '10 minutes')",[user]);
  const execution={userId:user,origin:'online',executionId:randomUUID(),sourceId:source,trackId:'track',startedAt:new Date(),heardMs:60000};
- await db.transaction(tx=>captureListen(tx,execution));const payload=(await db.query('SELECT payload FROM listenbrainz_listens')).rows[0].payload;assert.equal(payload.payload[0].track_metadata.additional_info.recording_mbid,mbid);
+ await db.transaction(tx=>captureListen(tx,execution));const deliveries=new ListenBrainzRepository(db);await deliveries.prepare(await deliveries.claim());const payload=(await db.query('SELECT payload FROM listenbrainz_listens')).rows[0].payload;assert.equal(payload.payload[0].track_metadata.additional_info.recording_mbid,mbid);
  await db.query("UPDATE metadata_recording_identity_links SET state='revoked'");assert.deepEqual(await mapped(),{});await db.transaction(tx=>captureListen(tx,execution));assert.deepEqual((await db.query('SELECT payload FROM listenbrainz_listens')).rows[0].payload,payload);
- await db.transaction(tx=>captureListen(tx,{...execution,executionId:randomUUID(),origin:'offline'}));assert.equal((await db.query("SELECT payload FROM listenbrainz_listens WHERE origin='offline'")).rows[0].payload.payload[0].track_metadata.additional_info.recording_mbid,undefined);pass('payload includes MBID; retries immutable; revoked IDs omitted in new listens');
+ await db.transaction(tx=>captureListen(tx,{...execution,executionId:randomUUID(),origin:'offline'}));await deliveries.prepare(await deliveries.claim());assert.equal((await db.query("SELECT payload FROM listenbrainz_listens WHERE origin='offline'")).rows[0].payload.payload[0].track_metadata.additional_info.recording_mbid,undefined);pass('payload includes MBID; retries immutable; revoked IDs omitted in new listens');
  await db.query("UPDATE metadata_recording_identity_links SET state='confirmed'");await db.query("UPDATE metadata_artist_identity_links SET state='revoked'");assert.deepEqual(await mapped(),{});pass('revoked artist invalidates recording metadata');
  const locker=new pg.Client({connectionString:url.href});await locker.connect();await locker.query('BEGIN');await locker.query("SELECT pg_advisory_xact_lock(hashtextextended(('catalog_artists'::regclass::oid)::text || ':hirmos-enrichment',0))");try{assert.deepEqual(await mapped(),{});}finally{await locker.query('ROLLBACK');await locker.end();}pass('busy catalog skips optional lookup without waiting');
  await db.query("UPDATE metadata_artist_identity_links SET state='confirmed'");
@@ -138,5 +158,11 @@ try{
  await db.query("INSERT INTO metadata_artist_pauses(source_id,remote_artist_id,provider,reviewer) VALUES($1,'artist','listenbrainz','operator:test')",[source]);
  const pausedMarker=(await queued()).payload.reselectRequest;await jobs.requestReselection(source,'artist','listenbrainz');assert.equal((await queued()).payload.reselectRequest,pausedMarker);
  pass('local request preserves provider backoff, failure budget and operator pause');
+ await db.query("UPDATE metadata_artist_pauses SET active=false WHERE provider='listenbrainz'");
+ await cacheRepo.noteDataGeneration(source,'listenbrainz','local-budget-generation-1');
+ await db.query("UPDATE background_jobs SET status='completed',last_error_code='local_retry_exhausted',local_failures=20,metadata_failures=3 WHERE payload->>'provider'='listenbrainz'");
+ await cacheRepo.noteDataGeneration(source,'listenbrainz','local-budget-generation-1');assert.equal((await queued()).status,'completed');
+ await cacheRepo.noteDataGeneration(source,'listenbrainz','local-budget-generation-2');assert.equal((await queued()).status,'pending');assert.equal((await queued()).local_failures,0);assert.equal((await queued()).metadata_failures,3);
+ pass('unchanged generation cannot reset exhausted local work; a new generation does without spending provider budget');
  console.log(`${checks} recording scan PostgreSQL integration groups passed`);
 }finally{await db.close();await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end();}

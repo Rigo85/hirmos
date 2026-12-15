@@ -50,12 +50,17 @@ export class EnrichmentRepository {
         blocked_reason=CASE WHEN blocked_reason='configuration' THEN NULL ELSE blocked_reason END,
         retry_at=CASE WHEN blocked_reason='configuration' THEN NULL ELSE retry_at END
         WHERE source_id=$1 AND provider=$2`,[sourceId,provider,generation,implementationRevision??null]);
+      if(row.data_generation!==generation)await tx.query(`UPDATE background_jobs SET status='pending',
+        available_at=clock_timestamp(),local_failures=0,last_error_code=NULL
+        WHERE kind='metadata_enrichment' AND payload->>'sourceId'=$1 AND payload->>'provider'=$2
+        AND status IN ('completed','failed') AND last_error_code IN ('local_deferred','local_retry_exhausted')
+        AND NOT hirmos_metadata_paused($1::uuid,payload->>'remoteId',$2)`,[sourceId,provider]);
       if(row.data_ready===false||row.blocked_reason==='configuration'){
         await tx.query(`UPDATE metadata_enrichment_evidence SET next_attempt_at=clock_timestamp() WHERE source_id=$1 AND provider=$2
           AND last_outcome='failed' AND last_reason<>'authorization'`,[sourceId,provider]);
-        await tx.query(`UPDATE background_jobs SET status='pending',available_at=clock_timestamp(),metadata_failures=0,last_error_code=NULL
+        await tx.query(`UPDATE background_jobs SET status='pending',available_at=clock_timestamp(),metadata_failures=0,local_failures=0,last_error_code=NULL
           WHERE kind='metadata_enrichment' AND payload->>'sourceId'=$1 AND payload->>'provider'=$2
-          AND status IN ('completed','failed') AND last_error_code IN ('provider_retry_exhausted','provider_temporarily_unavailable','enrichment_failed')`,[sourceId,provider]);
+          AND status IN ('completed','failed') AND last_error_code IN ('provider_retry_exhausted','provider_temporarily_unavailable','enrichment_failed','local_deferred','local_retry_exhausted')`,[sourceId,provider]);
       }
     });
   }

@@ -6,7 +6,7 @@ import {ListenBrainzRepository} from './listenbrainz-repository.js';
 import {ListenBrainzService,ListenBrainzWorker} from './listenbrainz-service.js';
 export function createListenBrainzRuntime(db:Database,key:string,observe:(event:object)=>void=()=>{}){
   const gate=new ListenBrainzDatabaseGate(db,observe);
-  const client=new ListenBrainzClient((input,init)=>gate.fetch(fetch,input,init),observe);
+  const client=new ListenBrainzClient(fetch,observe,gate);
   const service=new ListenBrainzService(new ListenBrainzRepository(db),new SourceCredentialCipher(key),client);
   return{service,worker:new ListenBrainzWorker(service,()=>observe({provider:'listenbrainz',operation:'outbox',outcome:'database_retry'}))};
 }

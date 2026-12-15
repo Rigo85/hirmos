@@ -1,3 +1,4 @@
+import {LocalWorkError} from '../../integrations/local-work-error.js';
 import {z} from 'zod';
 import type {ThirdPartyTelemetry} from '../../integrations/third-party-request.js';
 import {confirmedArtistId,type EnrichmentRequest,type MetadataObservation,type MetadataProvider,type Provenance} from './contracts.js';
@@ -54,7 +55,7 @@ export class ListenBrainzRelatedProvider implements MetadataProvider {
         attribution:[{name:'ListenBrainz',url:'https://listenbrainz.org/',license:'CC0-1.0'},
           {name:'Licencia de los datos',url:'https://creativecommons.org/publicdomain/zero/1.0/',license:'CC0-1.0'}],persistence:'allowed'};
       return [{capability:'related',result:value.length?{status:'found',value,provenance}:discarded.length?{status:'unresolved',reason:'incomplete'}:{status:'empty',provenance}}];
-    }catch(e){request.signal?.throwIfAborted();
+    }catch(e){request.signal?.throwIfAborted();if(e instanceof LocalWorkError)throw e;
       const diagnostic=e instanceof MetadataRequestError?(e.diagnostic==='json'?'lb-related-json':e.diagnostic):undefined;
       this.telemetry?.record({provider:this.id,operation:'similar-artists-result',attempt:1,maxAttempts:1,elapsedMs:Date.now()-started,outcome:'failure',reason:'provider_error',diagnostic,row:e instanceof MetadataRequestError?e.row:undefined});
       return [{capability:'related',result:{status:'failed',

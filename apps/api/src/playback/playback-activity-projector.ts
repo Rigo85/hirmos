@@ -1,3 +1,4 @@
+import {databaseFailure} from '../integrations/local-work-error.js';
 import type { PlaybackSnapshot } from '@hirmos/contracts';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Database } from '../db/database.js';
@@ -62,23 +63,40 @@ export class PlaybackActivityProjector {
 
   public async runBatch(): Promise<number> {
     if (!this.db.transaction) throw new Error('Projection requires a transaction');
-    return this.db.transaction(async connection => {
-      const db: Database = { ...connection, close: async () => undefined };
-      // One ordered projection, even when two workers start. No command path
-      // takes this lock; a slow projection cannot hold a playback session lock.
-      const lock = await db.query<{ locked: boolean }>(
-        `SELECT pg_try_advisory_xact_lock(hashtext('hirmos-playback-activity')) AS locked`);
-      if (!lock.rows[0]?.locked) return 0;
-      const rows = await db.query<{
-        id: string; user_id: string; payload: Transition; occurred_at: Date;
-      }>(`SELECT id::text, user_id, payload, occurred_at FROM playback_activity_outbox
-          WHERE processed_at IS NULL ORDER BY id LIMIT 50 FOR UPDATE`);
-      for (const row of rows.rows) {
-        await project(db, row.user_id, row.payload, row.occurred_at);
-        await db.query('UPDATE playback_activity_outbox SET processed_at = now() WHERE id = $1', [row.id]);
+    const users=(await this.db.query<{user_id:string}>(`SELECT o.user_id FROM playback_activity_outbox o
+      LEFT JOIN playback_projection_retries r ON r.user_id=o.user_id
+      WHERE o.processed_at IS NULL AND (r.next_at IS NULL OR r.next_at<=clock_timestamp())
+      GROUP BY o.user_id ORDER BY min(o.id) LIMIT 20`)).rows;
+    let count=0;
+    for(const user of users){
+      if(count>=50)break;
+      try{count+=await this.db.transaction(async connection=>{
+        await connection.query("SET LOCAL lock_timeout='500ms'");
+        await connection.query("SET LOCAL statement_timeout='2s'");
+        const db:Database={...connection,close:async()=>{}};
+        const lock=(await db.query<{locked:boolean}>(`SELECT pg_try_advisory_xact_lock(
+          hashtext('hirmos-playback-activity'),hashtext($1)) locked`,[user.user_id])).rows[0];
+        if(!lock?.locked)return 0;
+        const rows=await db.query<{id:string;user_id:string;payload:Transition;occurred_at:Date}>(`
+          SELECT id::text,user_id,payload,occurred_at FROM playback_activity_outbox o
+          WHERE user_id=$1 AND processed_at IS NULL ORDER BY o.id LIMIT $2 FOR UPDATE`,[user.user_id,50-count]);
+        const deadline=Date.now()+3000;let processed=0;
+        for(const row of rows.rows){
+          if(processed&&Date.now()>=deadline)break;
+          await project(db,row.user_id,row.payload,row.occurred_at);
+          await db.query('UPDATE playback_activity_outbox SET processed_at=clock_timestamp() WHERE id=$1',[row.id]);processed++;
+        }
+        await db.query('DELETE FROM playback_projection_retries WHERE user_id=$1',[user.user_id]);return processed;
+      });}catch(error){
+        const code=databaseFailure(error)?.sqlState??'projection_error';
+        await this.db.query(`INSERT INTO playback_projection_retries(user_id,failures,next_at,last_error)
+          VALUES($1,1,clock_timestamp()+interval '2 seconds',$2) ON CONFLICT(user_id) DO UPDATE SET
+          failures=playback_projection_retries.failures+1,last_error=$2,updated_at=clock_timestamp(),
+          next_at=clock_timestamp()+LEAST(60,power(2,LEAST(playback_projection_retries.failures+1,6)))*interval '1 second'`,[user.user_id,code]);
+        this.logger.warn({playbackProjection:{outcome:'account_retry',code}},'Listening account retained for retry');
       }
-      return rows.rowCount ?? 0;
-    });
+    }
+    return count;
   }
 }
 

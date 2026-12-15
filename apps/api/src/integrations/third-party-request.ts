@@ -1,3 +1,4 @@
+import {LocalWorkError} from './local-work-error.js';
 import type { FastifyBaseLogger } from 'fastify';
 
 export type ThirdPartyRequestOutcome = 'success' | 'not_found' | 'retry' | 'failure';
@@ -155,6 +156,7 @@ async function fetchWithRetryPolicy(
     } catch (error) {
       if (timeout !== null) clearTimeout(timeout);
       throwIfCallerAborted(options.signal);
+      if(error instanceof LocalWorkError)throw error;
       const elapsedMs = Date.now() - attemptStartedAt;
       const reason = errorReason(error);
       const retryDelayMs = backoffDelay(attempt, baseDelayMs, random);

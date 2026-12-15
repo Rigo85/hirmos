@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import type {Database} from '../../db/database.js';
 import type {ArtistContext,ExternalReference,SongReference} from './contracts.js';
-import {catalogTransaction,prepareArtist,transactionDatabase} from './catalog-context.js';
+import {catalogTransaction,prepareArtist,transactionDatabase,type PreparedArtist} from './catalog-context.js';
 import {compatibleDuration,type EditionDuration} from './edition-duration.js';
 import {recordingCatalogColumns,recordingFingerprint,albumFingerprint,type RecordingCatalogRow} from './recording-catalog.js';
 export {recordingCatalogColumns,recordingFingerprint,type RecordingCatalogRow} from './recording-catalog.js';
@@ -47,18 +47,42 @@ interface ReviewedReference {trackId:string;reference:ExternalReference;reviewId
  * reviewed evidence; a provider observation cannot confirm its own matches.
  */
 export class RecordingIdentityRepository {
+  private batch:{tx:Pick<Database,'query'>;prepared:PreparedArtist;tracks:Map<string,RecordingCatalogRow>;
+    albums:Map<string,string>;artists:Map<string,{review_id:string}>}|null=null;
   public constructor(private readonly db:Database){}
+  /** One exclusive publication, identical review checks, shared current context and album reads. */
+  public async reviewAll(inputs:readonly RecordingIdentityReview[],heartbeat?:()=>Promise<void>):Promise<void>{
+    if(!inputs.length)return;
+    const first=inputs[0]!;
+    if(inputs.some(v=>v.sourceId!==first.sourceId||v.requestedId!==first.requestedId||v.selectionRevision!==first.selectionRevision)
+      ||new Set(inputs.map(v=>v.trackId)).size!==inputs.length)throw new RecordingIdentityConflict();
+    await catalogTransaction(this.db,first.sourceId,null,async tx=>{
+      const p=await prepareArtist(transactionDatabase(tx),first.sourceId,first.requestedId,first.selectionRevision);
+      const tracks=(await tx.query<RecordingCatalogRow>(`SELECT ${recordingCatalogColumns} FROM catalog_tracks
+        WHERE source_id=$1 AND remote_track_id=ANY($2::text[])`,[first.sourceId,inputs.map(v=>v.trackId)])).rows;
+      const albumIds=[...new Set(inputs.flatMap(v=>v.editionDuration?.albumContext?[v.editionDuration.albumContext.albumId]:[]))];
+      const albumTracks=albumIds.length?(await tx.query<RecordingCatalogRow>(`SELECT ${recordingCatalogColumns} FROM catalog_tracks
+        WHERE source_id=$1 AND remote_album_id=ANY($2::text[]) AND missing_since IS NULL ORDER BY remote_track_id`,[first.sourceId,albumIds])).rows:[];
+      const artists=new Map<string,{review_id:string}>();
+      for(const i of p.context.confirmedIdentities){const id=i.evidenceIds.find(e=>e.startsWith('review:'))?.slice(7);if(id)artists.set(i.reference.namespace,{review_id:id});}
+      const scoped=new RecordingIdentityRepository(transactionDatabase(tx));
+      scoped.batch={tx,prepared:p,tracks:new Map(tracks.map(t=>[t.remote_track_id,t])),artists,
+        albums:new Map(albumIds.map(id=>[id,albumFingerprint(albumTracks.filter(t=>t.remote_album_id===id))]))};
+      let renewed=Date.now();
+      for(const input of inputs){if(heartbeat&&Date.now()-renewed>=10000){await heartbeat();renewed=Date.now();}await scoped.review(input);}
+    },true);
+  }
   public async review(input:RecordingIdentityReview){
     const parsed=reviewSchema.safeParse(input);if(!parsed.success)throw Error('Invalid recording identity review');
     const v=parsed.data,requestHash=createHash('sha256').update(JSON.stringify(v)).digest('hex');
     if(new Set(v.evidence.map(e=>JSON.stringify(e))).size!==v.evidence.length)throw Error('Duplicate recording evidence');
-    return catalogTransaction(this.db,v.sourceId,null,async tx=>{
+    const apply=async(tx:Pick<Database,'query'>)=>{
       const replay=(await tx.query<{request_hash:string;revision:string}>(`SELECT request_hash,revision::text
         FROM metadata_recording_identity_reviews WHERE request_id=$1`,[v.requestId])).rows[0];
       if(replay){if(replay.request_hash!==requestHash)throw new RecordingIdentityConflict();
         return {status:'replayed' as const,reviewId:v.requestId,revision:replay.revision};}
-      const p=await prepareArtist(transactionDatabase(tx),v.sourceId,v.requestedId,v.selectionRevision);
-      const t=(await tx.query<RecordingCatalogRow>(`SELECT ${recordingCatalogColumns} FROM catalog_tracks
+      const p=this.batch?.prepared??await prepareArtist(transactionDatabase(tx),v.sourceId,v.requestedId,v.selectionRevision);
+      const t=this.batch?this.batch.tracks.get(v.trackId):(await tx.query<RecordingCatalogRow>(`SELECT ${recordingCatalogColumns} FROM catalog_tracks
         WHERE source_id=$1 AND remote_track_id=$2`,[v.sourceId,v.trackId])).rows[0];
       if(p.revision!==v.expectedTargetRevision||p.context.identityRevision!==v.expectedIdentityRevision||!t||t.missing_since
         ||!t.remote_artist_id||!p.context.memberIds.includes(t.remote_artist_id)||recordingFingerprint(t)!==v.expectedTrackFingerprint)
@@ -69,16 +93,17 @@ export class RecordingIdentityRepository {
       // A surviving manual grant authorizes the current group even when its
       // original identity revision or representative has changed. Use the exact
       // receipt already admitted by prepareArtist, never a name or MBID alone.
-      const projected=await currentManualLinks(tx,p.context);
-      const artist=projected.find(l=>l.namespace===v.reference.namespace)??
+      const projected=this.batch?[]:await currentManualLinks(tx,p.context);
+      const artist=this.batch?.artists.get(v.reference.namespace)??projected.find(l=>l.namespace===v.reference.namespace)??
         (await tx.query<{review_id:string}>(`SELECT review_id FROM metadata_artist_identity_links
         WHERE source_id=$1 AND remote_artist_id=$2 AND namespace=$3 AND state='confirmed' AND effective_active AND local_identity_revision=$4`,
       [v.sourceId,p.artistId,v.reference.namespace,p.context.identityRevision])).rows[0];
       if(!artist)throw new RecordingIdentityConflict();
       if(v.action==='confirm'&&v.editionDuration?.albumContext){
        const a=v.editionDuration.albumContext;
-       const rows=(await tx.query<RecordingCatalogRow>(`SELECT ${recordingCatalogColumns} FROM catalog_tracks WHERE source_id=$1 AND remote_album_id=$2 AND missing_since IS NULL ORDER BY remote_track_id`,[v.sourceId,a.albumId])).rows;
-       if(t.remote_album_id!==a.albumId||albumFingerprint(rows)!==a.fingerprint)throw new RecordingIdentityConflict();
+       const cached=this.batch?.albums.get(a.albumId);
+       const fingerprint=cached??albumFingerprint((await tx.query<RecordingCatalogRow>(`SELECT ${recordingCatalogColumns} FROM catalog_tracks WHERE source_id=$1 AND remote_album_id=$2 AND missing_since IS NULL ORDER BY remote_track_id`,[v.sourceId,a.albumId])).rows);
+       if(t.remote_album_id!==a.albumId||fingerprint!==a.fingerprint)throw new RecordingIdentityConflict();
       }
       const keys=[v.sourceId,v.trackId,v.reference.namespace];
       const current=(await tx.query<{revision:string;external_id:string;state:string;song_reference:SongReference|null}>(`SELECT l.revision::text,r.external_id,l.state,r.song_reference
@@ -103,11 +128,12 @@ export class RecordingIdentityRepository {
       if(v.reference.namespace==='musicbrainz'&&v.action==='confirm'&&!v.reviewer.startsWith('automatic:')
        &&(current?.state!=='confirmed'||current.external_id!==v.reference.id
         ||current.song_reference?.namespace!==v.songReference?.namespace||current.song_reference?.id!==v.songReference?.id)){
-       await tx.query(`UPDATE metadata_recording_scans SET completed_key=NULL,next_attempt_at=clock_timestamp(),attempts=0,last_error=NULL
+       await tx.query(`UPDATE metadata_recording_scans SET completed_key=NULL,next_attempt_at=clock_timestamp(),attempts=0,local_failures=0,last_error=NULL
         WHERE source_id=$1 AND remote_artist_id=$2`,[v.sourceId,p.artistId]);
       }
       return {status:'applied' as const,reviewId:v.requestId,revision:next};
-    },true);
+    };
+    return this.batch?apply(this.batch.tx):catalogTransaction(this.db,v.sourceId,null,apply,true);
   }
 }
 

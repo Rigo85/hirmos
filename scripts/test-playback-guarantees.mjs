@@ -168,7 +168,8 @@ try {
       return connection.query(sql, values);
     },
   })) };
-  await assert.rejects(new PlaybackActivityProjector(failedProjection, logger).runBatch(), /simulated projection/);
+  assert.equal(await new PlaybackActivityProjector(failedProjection, logger).runBatch(),0);
+  await db.query("UPDATE playback_projection_retries SET next_at=clock_timestamp()");
   assert.equal((await db.query('SELECT count(*)::int AS n FROM listen_events')).rows[0].n, 0);
   assert.equal((await db.query('SELECT count(*)::int AS n FROM playback_activity_outbox WHERE processed_at IS NOT NULL')).rows[0].n, 0);
   check('failed projection rolls back aggregates, events and acknowledgements');

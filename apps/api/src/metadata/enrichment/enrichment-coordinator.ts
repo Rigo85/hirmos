@@ -1,3 +1,4 @@
+import {LocalWorkError,databaseFailure} from '../../integrations/local-work-error.js';
 import type { Database } from '../../db/database.js';
 import type { MetadataObservation, MetadataProvider } from './contracts.js';
 import { MetadataProviderRegistry } from './provider-registry.js';
@@ -23,7 +24,7 @@ import {MetadataEvidenceValidationError} from './evidence-validation.js';
 import type {RecordingCorrespondences} from './recording-correspondence-service.js';
 
 interface Policy { normalizedArtistUnions?:boolean; identityRetryHours?:number; revision:string; providerOrder:readonly string[]; identityProviders?:readonly string[]; popularProviderOrder?:readonly string[]; relatedProviderOrder?:readonly string[]; genreRules?:readonly GenreRule[]; imageProviderOrder?:readonly string[] }
-interface JobOutcome { outcome:string; observations?:number; identity?:IdentityPublication; popular?:PopularPublication; related?:RelatedPublication; genres?:GenrePublication; image?:ImagePublication; validation?:{capability:string;fields:readonly string[]} }
+interface JobOutcome { sqlState?:string|null; outcome:string; observations?:number; identity?:IdentityPublication; popular?:PopularPublication; related?:RelatedPublication; genres?:GenrePublication; image?:ImagePublication; validation?:{capability:string;fields:readonly string[]} }
 interface EnrichmentEvent extends JobOutcome { provider:string; elapsedMs:number; artistId:string; artistName:string|null; jobId:string; attempt:number; sourceId:string }
 
 /** Server-only entry point. Provider factories and policy are injected after source
@@ -292,20 +293,23 @@ export class EnrichmentCoordinator {
         const repo=new EnrichmentRepository(transactionDatabase(tx));
         for(const ticket of tickets) await repo.abandon(ticket);
       }).catch(()=>{});
+      const local=error instanceof LocalWorkError?{reason:error.reason,sqlState:error.sqlState}:databaseFailure(error);
       let code=signal?.aborted?'cancelled':error instanceof CatalogContextChanged?'context_changed'
-        :error instanceof EnrichmentLeaseLost?'lease_lost':'enrichment_failed';
+        :error instanceof EnrichmentLeaseLost?'lease_lost':local?'local_deferred':'enrichment_failed';
       const exhausted=code==='enrichment_failed'&&job.failures>=4;
       if(exhausted)code='provider_retry_exhausted';
+      const localExhausted=!!local&&(job.localFailures??0)>=19;
+      if(localExhausted)code='local_retry_exhausted';
       if(exhausted&&prepared&&this.policy.identityProviders?.includes(job.provider))await this.owned(prepared,job,async tx=>{
         await tx.query(`UPDATE metadata_enrichment_evidence SET next_attempt_at='infinity'::timestamptz
           WHERE source_id=$1 AND remote_artist_id=$2 AND provider=$3 AND capability='identity'`,[job.sourceId,job.artistId,job.provider]);
         await new ReviewReports(transactionDatabase(tx)).record(prepared!,job,await identityCatalog(transactionDatabase(tx),prepared!),
           {capability:'identity',result:{status:'failed',reason:'invalid_response',retryAt:null}},undefined,true);
       }).catch(()=>{});
-      if (!(error instanceof EnrichmentLeaseLost)) await jobs.finish(job,exhausted?null:Date.now()+60000*2**Math.min(job.failures,4),code).catch(e=>{
+      if (!(error instanceof EnrichmentLeaseLost)) await jobs.finish(job,exhausted||localExhausted?null:Math.max(error instanceof LocalWorkError?error.retryAt??0:0,Date.now()+60000*2**Math.min(local?(job.localFailures??0):job.failures,4)),code).catch(e=>{
         if (!(e instanceof EnrichmentLeaseLost)) throw e;
       });
-      report({outcome:code,
+      report({outcome:code,...(local?{sqlState:local.sqlState}:{}),
         ...(error instanceof MetadataEvidenceValidationError?{validation:{capability:error.capability,fields:error.fields}}:{})});
     } finally {
       if(!closed)report({outcome:'enrichment_failed'});

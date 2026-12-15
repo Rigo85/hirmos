@@ -1,3 +1,4 @@
+import {LocalWorkError} from '../../integrations/local-work-error.js';
 import { fetchWithRetry, isRetryableStatus, parseRetryAfter, type ThirdPartyTelemetry } from '../../integrations/third-party-request.js';
 import type { MetadataFailure } from './contracts.js';
 
@@ -70,7 +71,7 @@ export async function metadataJson(
     catch { throw new MetadataRequestError('invalid_response',null,'json'); }
   } catch (error) {
     options.signal?.throwIfAborted();
-    if (error instanceof MetadataRequestError) throw error;
+    if (error instanceof MetadataRequestError || error instanceof LocalWorkError) throw error;
     // Never return upstream messages/URLs/authorization reflections to telemetry.
     throw new MetadataRequestError('temporary');
   }

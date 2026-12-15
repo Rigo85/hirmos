@@ -21,7 +21,7 @@ try{
  await db.query("INSERT INTO catalog_tracks(source_id,remote_track_id,title,artist_name,album_name,duration_ms) VALUES($1,'track','Song','Artist','Album',100000),($1,'long','Long song','Artist','Album',900000)",[source]);
  const repo=new ListenBrainzRepository(db),cipher=new SourceCredentialCipher(Buffer.alloc(32,2).toString('base64url'));
  const token='synthetic-no-real-provider',sent=[];let fail;
- const api={validate:async()=> 'example',submit:async(t,p)=>{assert.equal(t,token);sent.push(structuredClone(p));if(fail)throw fail;}};
+ const api={validate:async()=> 'example',submit:async(t,p,_signal,beforeDispatch)=>{await beforeDispatch?.();assert.equal(t,token);sent.push(structuredClone(p));if(fail)throw fail;}};
  const service=new ListenBrainzService(repo,cipher,api);
  const start=new Date(Date.now()-60000),base={userId:users[0],origin:'offline',executionId:randomUUID(),sourceId:source,trackId:'track',startedAt:start,heardMs:50000};
  const capture=i=>db.transaction(tx=>captureListen(tx,i));const listens=()=>db.query('SELECT * FROM listenbrainz_listens ORDER BY started_at,execution_id').then(r=>r.rows);

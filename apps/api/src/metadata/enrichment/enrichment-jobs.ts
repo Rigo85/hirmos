@@ -6,7 +6,7 @@ type Tx = Pick<Database,'query'>;
 export interface EnrichmentJob {
   id: string; sourceId: string; artistId: string; provider: string;
   owner: string; attempts: number; deadlineAt: number; refreshRequest: string | null;
-  failures:number; reselectRequest?:string|null;
+  failures:number; localFailures?:number; reselectRequest?:string|null;
 }
 export class EnrichmentLeaseLost extends Error {
   constructor() { super('Metadata work ownership expired'); this.name='EnrichmentLeaseLost'; }
@@ -38,7 +38,7 @@ export class EnrichmentJobs {
       WHERE p.source_id=$1::uuid AND p.fetch_enabled AND 'identity'=ANY(p.capabilities) AND NOT hirmos_metadata_paused($1::uuid,$2::text,p.provider)
       ON CONFLICT(kind,dedupe_key) DO UPDATE SET payload=background_jobs.payload||jsonb_build_object('refreshRequest',$3::text),
        status=CASE WHEN background_jobs.status='running' THEN 'running' ELSE 'pending' END,
-       available_at=clock_timestamp(),metadata_failures=0,last_error_code=NULL
+       available_at=clock_timestamp(),metadata_failures=0,local_failures=0,last_error_code=NULL
       WHERE background_jobs.last_error_code IS DISTINCT FROM 'operator_paused' RETURNING id`,[sourceId,artistId,request])).rowCount??0;
   }
 
@@ -49,7 +49,7 @@ export class EnrichmentJobs {
         FROM metadata_enrichment_providers p JOIN music_sources s ON s.id=p.source_id
         WHERE p.source_id=$2::uuid AND p.provider=$4 AND p.fetch_enabled AND s.enabled AND NOT hirmos_metadata_paused($2::uuid,$3::text,p.provider)
       ON CONFLICT (kind,dedupe_key) DO UPDATE SET status='pending',available_at=clock_timestamp(),
-        attempts=0,metadata_failures=0,lease_owner=NULL,lease_expires_at=NULL,last_error_code=NULL,updated_at=clock_timestamp()
+        attempts=0,metadata_failures=0,local_failures=0,lease_owner=NULL,lease_expires_at=NULL,last_error_code=NULL,updated_at=clock_timestamp()
       WHERE background_jobs.status='completed'`,[`${sourceId}:${provider}:${artistId}`,sourceId,artistId,provider]);
   }
 
@@ -67,6 +67,7 @@ export class EnrichmentJobs {
         payload=background_jobs.payload||jsonb_build_object('reselectRequest',$5::text),
         status=CASE WHEN background_jobs.status='completed' THEN 'pending' ELSE background_jobs.status END,
         available_at=CASE WHEN background_jobs.status='completed' THEN clock_timestamp() ELSE background_jobs.available_at END,
+        local_failures=CASE WHEN background_jobs.status='completed' THEN 0 ELSE background_jobs.local_failures END,
         updated_at=clock_timestamp()`,[`${sourceId}:${provider}:${artistId}`,sourceId,artistId,provider,randomUUID()]);
   }
 
@@ -102,9 +103,9 @@ export class EnrichmentJobs {
     ) INSERT INTO background_jobs (kind,dedupe_key,payload,priority)
       SELECT 'metadata_enrichment',source_id::text||':'||provider||':'||artist_id,
         jsonb_build_object('sourceId',source_id::text,'remoteId',artist_id,'provider',provider),priority FROM candidates
-      ON CONFLICT(kind,dedupe_key) DO UPDATE SET status='pending',available_at=clock_timestamp(),attempts=0,metadata_failures=0,
+      ON CONFLICT(kind,dedupe_key) DO UPDATE SET status='pending',available_at=clock_timestamp(),attempts=0,metadata_failures=0,local_failures=0,
         lease_owner=NULL,lease_expires_at=NULL,last_error_code=NULL,updated_at=clock_timestamp()
-      WHERE background_jobs.status='completed' RETURNING id`,[selectionRevision,contextKey,this.scope?JSON.stringify(this.scope):null,providers??null]);
+      WHERE background_jobs.status='completed' AND background_jobs.last_error_code IS DISTINCT FROM 'local_retry_exhausted' RETURNING id`,[selectionRevision,contextKey,this.scope?JSON.stringify(this.scope):null,providers??null]);
     await this.query(`UPDATE background_jobs j SET status='completed',lease_owner=NULL,lease_expires_at=NULL,
       last_error_code=NULL,updated_at=clock_timestamp() WHERE kind='metadata_enrichment'
       AND ($1::jsonb IS NULL OR j.payload->>'sourceId'=$1->>'sourceId' AND ($1->'artistIds') ? (j.payload->>'remoteId'))
@@ -137,7 +138,8 @@ export class EnrichmentJobs {
       ON CONFLICT(kind,dedupe_key) DO UPDATE SET payload=background_jobs.payload||jsonb_build_object('refreshRequest',$2::text),
         status=CASE WHEN background_jobs.status='completed' THEN 'pending' ELSE background_jobs.status END,
         available_at=CASE WHEN background_jobs.status='completed' THEN clock_timestamp() ELSE background_jobs.available_at END,
-        attempts=CASE WHEN background_jobs.status='completed' THEN 0 ELSE background_jobs.attempts END,updated_at=clock_timestamp()
+        attempts=CASE WHEN background_jobs.status='completed' THEN 0 ELSE background_jobs.attempts END,
+        local_failures=CASE WHEN background_jobs.status='completed' THEN 0 ELSE background_jobs.local_failures END,updated_at=clock_timestamp()
       RETURNING id`,[sourceId,request,this.scope?JSON.stringify(this.scope):null]);
     return result.rowCount??0;
   }
@@ -145,7 +147,7 @@ export class EnrichmentJobs {
   public async claim(worker: string, leaseMs=60000,providers?:readonly string[]): Promise<EnrichmentJob|null> {
     if (!/^[a-zA-Z0-9-]{1,80}$/.test(worker) || !Number.isSafeInteger(leaseMs) || leaseMs<1000 || leaseMs>120000) throw new Error('Invalid enrichment worker');
     const owner=`${worker}:${randomUUID()}`;
-    const row=(await this.query<{id:string;payload:{sourceId:string;remoteId:string;provider:string;refreshRequest?:string;reselectRequest?:string};attempts:number;metadata_failures:number;lease_expires_at:Date}>(
+    const row=(await this.query<{id:string;payload:{sourceId:string;remoteId:string;provider:string;refreshRequest?:string;reselectRequest?:string};attempts:number;metadata_failures:number;local_failures:number;lease_expires_at:Date}>(
       `WITH candidate AS (SELECT j.id FROM background_jobs j
         JOIN music_sources s ON s.id=(j.payload->>'sourceId')::uuid AND s.enabled
         JOIN metadata_enrichment_providers p ON p.source_id=s.id AND p.provider=j.payload->>'provider' AND p.fetch_enabled
@@ -155,14 +157,20 @@ export class EnrichmentJobs {
           AND ($4::text[] IS NULL OR p.provider=ANY($4::text[]))
           AND ($3::jsonb IS NULL OR j.payload->>'sourceId'=$3->>'sourceId' AND ($3->'artistIds') ? (j.payload->>'remoteId'))
           AND (p.blocked_reason IS NULL OR p.retry_at<=clock_timestamp())
+          AND ('identity'=ANY(p.capabilities) OR NOT EXISTS(
+            SELECT 1 FROM background_jobs dependency JOIN metadata_enrichment_providers ip
+              ON ip.source_id=s.id AND ip.provider=dependency.payload->>'provider' AND ip.fetch_enabled AND 'identity'=ANY(ip.capabilities)
+            WHERE dependency.kind='metadata_enrichment' AND dependency.payload->>'sourceId'=j.payload->>'sourceId'
+              AND dependency.payload->>'remoteId'=j.payload->>'remoteId' AND dependency.status IN ('pending','running','failed')
+              AND NOT hirmos_metadata_paused(s.id,a.remote_artist_id,ip.provider)))
           AND ((j.status IN ('pending','failed') AND j.available_at<=clock_timestamp())
             OR (j.status='running' AND j.lease_expires_at<=clock_timestamp()))
         ORDER BY j.available_at,j.priority DESC,j.id FOR UPDATE OF j SKIP LOCKED LIMIT 1)
       UPDATE background_jobs j SET status='running',attempts=attempts+1,lease_owner=$1,
         lease_expires_at=clock_timestamp()+$2*interval '1 millisecond',updated_at=clock_timestamp()
-        FROM candidate WHERE j.id=candidate.id RETURNING j.id::text,j.payload,j.attempts,j.metadata_failures,j.lease_expires_at`,[owner,leaseMs,this.scope?JSON.stringify(this.scope):null,providers??null])).rows[0];
+        FROM candidate WHERE j.id=candidate.id RETURNING j.id::text,j.payload,j.attempts,j.metadata_failures,j.local_failures,j.lease_expires_at`,[owner,leaseMs,this.scope?JSON.stringify(this.scope):null,providers??null])).rows[0];
     return row?{id:row.id,sourceId:row.payload.sourceId,artistId:row.payload.remoteId,provider:row.payload.provider,
-      owner,attempts:row.attempts,failures:row.metadata_failures,deadlineAt:row.lease_expires_at.getTime(),refreshRequest:row.payload.refreshRequest??null,reselectRequest:row.payload.reselectRequest??null}:null;
+      owner,attempts:row.attempts,failures:row.metadata_failures,localFailures:row.local_failures,deadlineAt:row.lease_expires_at.getTime(),refreshRequest:row.payload.refreshRequest??null,reselectRequest:row.payload.reselectRequest??null}:null;
   }
 
   public async renew(job:EnrichmentJob):Promise<void>{
@@ -184,7 +192,8 @@ export class EnrichmentJobs {
         - CASE WHEN payload->>'reselectRequest' IS NOT DISTINCT FROM $7::text AND $3='completed'
           THEN ARRAY['reselectRequest'] ELSE ARRAY[]::text[] END,
       lease_owner=NULL,lease_expires_at=NULL,last_error_code=$5,updated_at=clock_timestamp()
-      ,metadata_failures=CASE WHEN $5 IN ('provider_temporarily_unavailable','provider_retry_exhausted','enrichment_failed') THEN metadata_failures+1 ELSE 0 END
+      ,local_failures=CASE WHEN $5 LIKE 'local_%' THEN local_failures+1 ELSE 0 END
+      ,metadata_failures=CASE WHEN $5 LIKE 'local_%' THEN metadata_failures WHEN $5 IN ('provider_temporarily_unavailable','provider_retry_exhausted','enrichment_failed') THEN metadata_failures+1 ELSE 0 END
       WHERE id=$1 AND kind='metadata_enrichment' AND status='running' AND lease_owner=$2
         AND lease_expires_at>clock_timestamp()
         AND NOT hirmos_metadata_paused((payload->>'sourceId')::uuid,payload->>'remoteId',payload->>'provider') RETURNING id`,
