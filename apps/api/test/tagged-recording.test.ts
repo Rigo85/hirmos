@@ -54,3 +54,73 @@ describe('validated source recording tags',()=>{
   expect(await readTaggedRecordings(session,1,[{...local,recordingId:'broken'}])).toEqual([{original:'broken',resolution:null,credited:false,observations:[]}]);
  });
 });
+
+describe('tag corroboration from local edition and context',()=>{
+ const edition={id:'release',trackId:'track',title:'Album',groupId:'group',disc:1,position:1};
+ const track={...local,trackNumber:1,discNumber:1};
+ const run=(t=track,obs=[observation({edition})],extra:RecordingObservation[]=[])=>applyTaggedRecording(t,
+  recordingConsensus([t],[...obs,...extra])[0]!,proof({observations:obs}),[...obs,...extra]);
+ it('accepts an explicitly tagged live recording among duplicate IDs in the same edition',()=>{
+  const live=observation({version:'live, 1986-07-12',edition});
+  const duplicate={...live,recordingId:b,edition:{...edition,trackId:'duplicate'}};
+  const d=recordingConsensus([track],[live,duplicate])[0]!;
+  expect(d.observation).toBeNull();expect(d.localEdition.state).toBe('known');
+  expect(applyTaggedRecording(track,d,proof({observations:[live]}),[live,duplicate]).recordingId).toBe(a);
+ });
+ it('does not infer live compatibility from a different album or conflicting versions',()=>{
+  const live=observation({version:'live',edition:{...edition,title:'Other'}});
+  expect(run(track,[live]).recordingId).toBeNull();
+  expect(run(track,[{...live,edition}],[observation({recordingId:b,edition})]).recordingId).toBeNull();
+ });
+ it('matches a session date only with matching local album, position, duration and date',()=>{
+  const t={...track,title:'Song (Session 1 - February 1973)'};
+  const o=observation({title:'Song (BBC session, February 1973, with DJ chatter)',edition});
+  expect(run(t,[o]).recordingId).toBe(a);
+  for(const modified of [{...o,edition:null},{...o,edition:{...edition,position:2}},{...o,durationMs:100000},
+   {...o,title:'Song (BBC session, March 1973, with DJ chatter)'},{...o,title:'Song (BBC session, February 1974, with DJ chatter)'}]){
+   expect(run(t,[modified]).recordingId).toBeNull();
+  }
+ });
+ it('understands abbreviated years without confusing different concerts',()=>{
+  const t={...track,title:"Song (March '74)"};
+  const o=observation({version:'live, 1974-03-31: Venue',edition});
+  expect(run(t,[o]).recordingId).toBe(a);
+  expect(run(t,[{...o,version:'live, 1974-11-20: Venue'}]).recordingId).toBeNull();
+ });
+ it.each(['Song (Part II)','Song (Fast)','Song (Spanish version)','Song (Paris, June 1986)'])('preserves meaningful qualifiers: %s',title=>{
+  expect(run({...track,title},[observation({edition})]).recordingId).toBeNull();
+ });
+ it('only removes with/performed-by annotations for explicitly credited guests',()=>{
+  const t={...track,title:'Song (with Guest)'};
+  expect(run(t,[observation({creditNames:['Guest']})]).recordingId).toBe(a);
+  expect(run(t,[observation({creditNames:['Another Guest']})]).recordingId).toBeNull();
+ });
+ it('does not use a foreign compilation duration to override the local album',()=>{
+  expect(run(track,[observation({edition,durationMs:100000}),observation({edition:{...edition,title:'Compilation'},durationMs:200000})]).reason).toBe('tag_duration_conflict');
+ });
+ it('recognizes original stereo studio mix without treating a remix as studio',()=>{
+  expect(run(track,[observation({version:'original stereo studio mix'})]).recordingId).toBe(a);
+  expect(run(track,[observation({version:'1993 radio mix'})]).recordingId).toBeNull();
+ });
+ it('retains a full-album conflict even if one disputed recording matches the tag',()=>{
+  const d=recordingConsensus([track],[observation()])[0]!;
+  d.albumConsensus={context:{albumId:'album',fingerprint:'hash'},releaseIds:['r1','r2'],groupId:'group',members:['file'],observations:[observation(),observation({recordingId:b})],conflict:true};
+  expect(applyTaggedRecording(track,d,proof(),[observation()]).reason).toBe('tag_edition_conflict');
+ });
+});
+
+describe('tag proof retains SQL edition provenance',()=>{
+ it('retains release, group, disc, position and medium from the same read session',async()=>{
+  let calls=0;
+  const session={snapshot:{profile:'test',generation:'1',schema:31,sequence:'1'},query:async()=>{
+   calls++;
+   if(calls===1)return [{original:a,direct:1,redirect:null,target:null,target_redirect:false}];
+   if(calls===2)return [{id:1,gid:a,name:'Song',comment:'live',length:200000,credited:true,names:['Artist']}];
+   return [{recording:1,name:'Song',length:200000,release_id:'release',release_title:'Album',group_id:'group',live:true,track_id:'track',disc:2,position:3,medium_id:4,medium_title:'Concert'}];
+  }};
+  const result=await readTaggedRecordings(session as Parameters<typeof readTaggedRecordings>[0],1,[local]);
+  expect(calls).toBe(3);
+  expect(result[0]?.observations[0]?.edition).toBeNull();
+  expect(result[0]?.observations[1]?.edition).toEqual({id:'release',title:'Album',groupId:'group',live:true,trackId:'track',disc:2,position:3,mediumId:4,mediumTitle:'Concert'});
+ });
+});

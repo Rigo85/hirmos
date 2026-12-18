@@ -90,8 +90,14 @@ export async function discoverRecordingCorrespondences(reader:MusicBrainzSqlRead
  // CPU matching is outside the read transaction, so large repertoires do not
  // hold an idle SQL snapshot while normalizing/comparing candidate evidence.
  signal?.throwIfAborted();await setImmediate();onProgress?.();
- const decisions=recordingConsensus(tracks,result.observations,result.albumTracks,result.completeEditions).map((d,i)=>
-  applyTaggedRecording(tracks[i]!,d,result.taggedRecordings.find(p=>p.original===tracks[i]!.recordingId?.trim().toLowerCase()),result.observations));
+ const decisions=recordingConsensus(tracks,result.observations,result.albumTracks,result.completeEditions);
+ const taggedById=new Map(result.taggedRecordings.map(p=>[p.original,p]));
+ let lastTagYield=Date.now();
+ for(let i=0;i<decisions.length;i++){
+  const track=tracks[i]!;
+  decisions[i]=applyTaggedRecording(track,decisions[i]!,taggedById.get(track.recordingId?.trim().toLowerCase()??''),result.observations);
+  if(Date.now()-lastTagYield>=50){await setImmediate();signal?.throwIfAborted();onProgress?.();lastTagYield=Date.now();}
+ }
  for(const d of decisions)if(d.sharedIsrc){const linked=result.works.filter(w=>d.candidates.includes(w.recording));if(new Set(linked.map(w=>w.work)).size>1||linked.some(w=>w.partial)){d.recordingId=null;d.observation=null;d.sharedIsrc=null;d.equivalentRecordings=[];d.reason='ambiguous_recording';}}
  signal?.throwIfAborted();onProgress?.();return {...result,decisions};
 }
