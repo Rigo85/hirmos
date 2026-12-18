@@ -7,6 +7,7 @@ import {RecordingScan} from '../apps/api/dist/metadata/enrichment/recording-scan
 import {assertArtistEquivalenceAuthority} from '../apps/api/dist/metadata/enrichment/recording-correspondence-service.js';
 import {prepareArtist,transactionDatabase} from '../apps/api/dist/metadata/enrichment/catalog-context.js';
 import {ArtistIdentityRepository} from '../apps/api/dist/metadata/enrichment/artist-identity-repository.js';
+import {ArtistUnions} from '../apps/api/dist/metadata/enrichment/artist-unions.js';
 import {RecordingIdentityRepository,recordingFingerprint} from '../apps/api/dist/metadata/enrichment/recording-identity-repository.js';
 import {listenRecordingMetadata} from '../apps/api/dist/scrobbling/recording-metadata.js';
 import {captureListen,ListenBrainzRepository} from '../apps/api/dist/scrobbling/listenbrainz-repository.js';
@@ -28,10 +29,11 @@ try{
  await new ArtistIdentityRepository(db).review({requestId:randomUUID(),sourceId:source,requestedId:'artist',selectionRevision:policy,expectedTargetRevision:p.revision,expectedIdentityRevision:p.context.identityRevision,expectedLinkRevision:null,reference:{namespace:'musicbrainz',kind:'artist',id:artistMbid},action:'confirm',reviewer:'operator:test',reason:'Controlled mechanics test',evidence:[{sha256:'a'.repeat(64),reference:{namespace:'musicbrainz',kind:'artist',id:artistMbid},localTrackIds:[]}]});
  const snapshot={profile:'test',generation:'1',schema:1,sequence:'1'};
  const alias=randomUUID(),seen=[artistMbid,alias];
- await assertArtistEquivalenceAuthority(db,source,['artist'],seen);
- await assert.rejects(assertArtistEquivalenceAuthority(db,source,['different-artist'],seen),e=>e.code==='identity-review');
+ const original=(await prepareArtist(db,source,'artist',policy)).context;
+ await assertArtistEquivalenceAuthority(db,original,seen);
+ await assert.rejects(assertArtistEquivalenceAuthority(db,{...original,memberIds:['different-artist']},seen),e=>e.code==='identity-review');
  await db.query("UPDATE metadata_artist_identity_links SET state='revoked' WHERE source_id=$1",[source]);
- await assert.rejects(assertArtistEquivalenceAuthority(db,source,['artist'],seen),e=>e.code==='identity-review');
+ await assert.rejects(assertArtistEquivalenceAuthority(db,original,seen),e=>e.code==='identity-review');
  await db.query("UPDATE metadata_artist_identity_links SET state='confirmed' WHERE source_id=$1",[source]);
  pass('explicit alias cannot override local revocation or join separately owned artists');
  const reader={read:async(_d,_s,f)=>f({snapshot}),close:async()=>{}};
@@ -164,5 +166,52 @@ try{
  await cacheRepo.noteDataGeneration(source,'listenbrainz','local-budget-generation-1');assert.equal((await queued()).status,'completed');
  await cacheRepo.noteDataGeneration(source,'listenbrainz','local-budget-generation-2');assert.equal((await queued()).status,'pending');assert.equal((await queued()).local_failures,0);assert.equal((await queued()).metadata_failures,3);
  pass('unchanged generation cannot reset exhausted local work; a new generation does without spending provider budget');
+ // A real change of representative invalidates the former link by trigger.
+ // Keep that history, but require fresh authority over the exact same GID.
+ const auto='automatic:artist-catalog-v4';
+ async function confirm(id,gid,reviewer){
+  const target=await prepareArtist(db,source,id,policy);
+  const reference={namespace:'musicbrainz',kind:'artist',id:gid};
+  await new ArtistIdentityRepository(db).review({requestId:randomUUID(),sourceId:source,requestedId:id,selectionRevision:policy,
+   expectedTargetRevision:target.revision,expectedIdentityRevision:target.context.identityRevision,expectedLinkRevision:null,
+   reference,action:'confirm',reviewer,reason:'Representative change',evidence:[{sha256:'c'.repeat(64),reference,localTrackIds:[]}]});
+ }
+ async function regroup(prefix,oldReviewer=auto,same=true){
+  const old=prefix+'-former',preferred=prefix+'-preferred',gid=randomUUID(),redirect=randomUUID();
+  await db.query("INSERT INTO catalog_artists(source_id,remote_artist_id,name) VALUES($1,$2,$2),($1,$3,$3)",[source,old,preferred]);
+  await confirm(old,same?gid:redirect,oldReviewer);
+  await new ArtistUnions(db).linkManual(source,[old,preferred],preferred,preferred,'operator:test');
+  const refs=[gid,redirect];
+  const before=(await prepareArtist(db,source,preferred,policy)).context;
+  assert.equal(before.confirmedIdentities.length,0);
+  await assert.rejects(assertArtistEquivalenceAuthority(db,before,refs),{code:'identity-review'});
+  await confirm(preferred,gid,auto);
+  const context=(await prepareArtist(db,source,preferred,policy)).context;
+  const previous=(await db.query("SELECT * FROM metadata_artist_identity_links WHERE source_id=$1 AND remote_artist_id=$2",[source,old])).rows[0];
+  assert.equal(previous.state,'needs_review');
+  return {context,refs,old,previous};
+ }
+ const group=await regroup('same');
+ const check=(g,ctx=g.context,refs=g.refs)=>assertArtistEquivalenceAuthority(db,ctx,refs);
+ await check(group);
+ assert.deepEqual((await db.query("SELECT * FROM metadata_artist_identity_links WHERE source_id=$1 AND remote_artist_id=$2",[source,group.old])).rows[0],group.previous);
+ await assert.rejects(check(group,{...group.context,identityRevision:'f'.repeat(64)}),{code:'identity-review'});
+ await assert.rejects(check(group,{...group.context,confirmedIdentities:[]}),{code:'identity-review'});
+ await assert.rejects(check(group,group.context,[...group.refs,artistMbid]),{code:'identity-review'});
+ await assert.rejects(check(await regroup('redirect',auto,false)),{code:'identity-review'});
+ await assert.rejects(check(await regroup('manual','operator:test')),{code:'identity-review'});
+ pass('only a newer confirmation of the exact same GID supersedes a former automatic member, preserving review history');
+ const formerKey=[source,group.old];
+ await db.query("UPDATE metadata_artist_identity_links SET effective_active=false WHERE source_id=$1 AND remote_artist_id=$2",formerKey);
+ await assert.rejects(check(group),{code:'identity-review'});
+ await db.query(`WITH suspension AS (INSERT INTO metadata_artist_identity_suspensions
+  (id,source_id,remote_artist_id,reason,policy,previous_links,proposed_references,evidence)
+  VALUES($3,$1,$2,'automatic-reference-changed','test','[]','[]','{}') RETURNING id)
+  UPDATE metadata_artist_identity_links SET effective_active=true,suspension_id=(SELECT id FROM suspension)
+  WHERE source_id=$1 AND remote_artist_id=$2`,[...formerKey,randomUUID()]);
+ await assert.rejects(check(group),{code:'identity-review'});
+ await db.query("UPDATE metadata_artist_identity_links SET suspension_id=NULL,state='revoked' WHERE source_id=$1 AND remote_artist_id=$2",formerKey);
+ await assert.rejects(check(group),{code:'identity-review'});
+ pass('inactive, suspended and revoked former members still block equivalent recordings');
  console.log(`${checks} recording scan PostgreSQL integration groups passed`);
 }finally{await db.close();await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end();}

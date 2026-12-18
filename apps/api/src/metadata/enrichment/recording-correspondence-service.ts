@@ -12,11 +12,29 @@ const automaticPrefix='automatic:recording-consensus:';
 const isAutomatic=(s:string)=>s.startsWith(automaticPrefix)||s.startsWith('automatic:release-consensus:');
 
 /** Call inside the same exclusive catalog transaction that publishes the evidence. */
-export async function assertArtistEquivalenceAuthority(tx:Pick<Database,'query'>,sourceId:string,members:readonly string[],equivalentIds:readonly string[]){
- const conflict=await tx.query(`SELECT 1 FROM metadata_artist_identity_links
-  WHERE source_id=$1 AND namespace='musicbrainz' AND external_id=ANY($3::text[])
-   AND (state IN ('revoked','needs_review') OR NOT effective_active OR NOT(remote_artist_id=ANY($2::text[]))) LIMIT 1`,
-  [sourceId,members,equivalentIds]);
+export async function assertArtistEquivalenceAuthority(tx:Pick<Database,'query'>,context:PreparedArtist['context'],equivalentIds:readonly string[]){
+ const confirmed=context.confirmedIdentities.find(i=>i.reference.namespace==='musicbrainz');
+ // Changing the representative leaves the old automatic decision in review.
+ // Only the group's fresh confirmation of that exact GID can supersede it.
+ // A MusicBrainz redirect alone is never evidence of local authority.
+ const conflict=await tx.query(`SELECT 1 FROM metadata_artist_identity_links l
+  WHERE l.source_id=$1 AND l.namespace='musicbrainz' AND l.external_id=ANY($3::text[])
+   AND (l.state='revoked' OR NOT l.effective_active OR NOT(l.remote_artist_id=ANY($2::text[]))
+    OR (l.state='needs_review' AND NOT EXISTS (
+     SELECT 1 FROM metadata_artist_identity_reviews prior
+     JOIN metadata_artist_identity_links active ON active.source_id=l.source_id
+      AND active.namespace=l.namespace AND active.external_id=l.external_id
+     JOIN metadata_artist_identity_reviews latest ON latest.request_id=active.review_id
+     WHERE prior.request_id=l.review_id AND prior.action='confirm' AND prior.reviewer LIKE 'automatic:%'
+      AND l.suspension_id IS NULL AND l.remote_artist_id<>$4 AND l.local_identity_revision<>$5
+      AND active.remote_artist_id=$4 AND active.remote_artist_id=ANY($2::text[])
+      AND active.state='confirmed' AND active.effective_active AND active.suspension_id IS NULL
+      AND active.local_identity_revision=$5 AND active.external_id=$6
+      AND 'review:'||active.review_id::text=ANY($7::text[])
+      AND latest.action='confirm' AND latest.reviewed_at>prior.reviewed_at
+    ))) LIMIT 1`,
+  [context.sourceId,context.memberIds,equivalentIds,context.preferredId,context.identityRevision,
+   confirmed?.reference.id??null,confirmed?.evidenceIds??[]]);
  if(conflict.rowCount)throw new MusicBrainzSqlError('identity-review');
 }
 
@@ -57,7 +75,7 @@ export class RecordingCorrespondenceService implements RecordingCorrespondences 
    const current=await prepareArtist(db,p.sourceId,p.artistId,p.context.selectionRevision);
    if(current.revision!==p.revision)throw new CatalogContextChanged();
    const equivalent=result.artistEquivalence;
-   if(equivalent?.current)await assertArtistEquivalenceAuthority(tx,p.sourceId,current.context.memberIds,[equivalent.current,...equivalent.aliases]);
+   if(equivalent?.current)await assertArtistEquivalenceAuthority(tx,current.context,[equivalent.current,...equivalent.aliases]);
    // The outer exclusive catalog fence also covers other artists on the album.
    await tx.query(`INSERT INTO metadata_recording_correspondence_evidence(sha256,source_id,remote_artist_id,policy,generation,document)
     VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(sha256) DO NOTHING`,[sha,p.sourceId,p.artistId,result.policy,result.generation,encoded]);
